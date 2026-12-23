@@ -152,11 +152,12 @@ func (s *Server) routes() {
 	}))
 	s.mux.Handle("/dav", dav.NewHandler(s.cfgMgr, nil))
 
-	// Endpoints públicos (estado inicial, Tailscale para wizard, login)
+	// Endpoints públicos (estado inicial, Tailscale para wizard, login, explorador de carpetas local)
 	s.mux.HandleFunc("/api/status", s.handleStatus)
 	s.mux.HandleFunc("/api/tailscale", s.handleTailscale)
 	s.mux.HandleFunc("/api/setup", s.handleSetup)
 	s.mux.HandleFunc("/api/login", s.handleLogin)
+	s.mux.HandleFunc("/api/system/browse-dirs", s.handleBrowseDirs)
 
 	// Endpoints autenticados
 	s.mux.HandleFunc("/api/config", s.requireAuth(s.handleConfig))
@@ -220,6 +221,92 @@ func (s *Server) handleTailscale(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tailscale.GetStatus())
 }
 
+// handleBrowseDirs permite navegar unidades y carpetas locales desde el asistente para elegir la carpeta a compartir.
+func (s *Server) handleBrowseDirs(w http.ResponseWriter, r *http.Request) {
+	cur := s.cfgMgr.Get()
+	if cur.Configured && !auth.VerifyRequest(cur, r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "No autorizado"})
+		return
+	}
+
+	reqPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if reqPath != "" {
+		if info, err := os.Stat(reqPath); err != nil || !info.IsDir() {
+			reqPath = ""
+		}
+	}
+
+	// Si está vacío (o no existe aún), devolver las unidades disponibles en Windows (C:\, D:\, ...) y accesos rápidos
+	if reqPath == "" {
+		drives := make([]map[string]string, 0, 8)
+		for ch := 'A'; ch <= 'Z'; ch++ {
+			root := fmt.Sprintf("%c:\\", ch)
+			if _, err := os.Stat(root); err == nil {
+				drives = append(drives, map[string]string{
+					"name": fmt.Sprintf("Disco local (%c:)", ch),
+					"path": root,
+				})
+			}
+		}
+		home, _ := os.UserHomeDir()
+		quick := make([]map[string]string, 0, 3)
+		if home != "" {
+			for _, q := range []struct{ label, p string }{
+				{"Usuario (" + filepath.Base(home) + ")", home},
+				{"Escritorio", filepath.Join(home, "Desktop")},
+				{"Documentos", filepath.Join(home, "Documents")},
+			} {
+				if _, err := os.Stat(q.p); err == nil {
+					quick = append(quick, map[string]string{"name": q.label, "path": q.p})
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"current": "",
+			"parent":  "",
+			"quick":   quick,
+			"dirs":    drives,
+		})
+		return
+	}
+
+	cleanPath := filepath.Clean(reqPath)
+	if len(cleanPath) == 2 && cleanPath[1] == ':' {
+		cleanPath += `\`
+	}
+	entries, err := os.ReadDir(cleanPath)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No se puede acceder a esta carpeta: " + err.Error()})
+		return
+	}
+
+	dirs := make([]map[string]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasPrefix(name, "$") || strings.EqualFold(name, "System Volume Information") {
+			continue
+		}
+		dirs = append(dirs, map[string]string{
+			"name": name,
+			"path": filepath.Join(cleanPath, name),
+		})
+	}
+
+	parent := filepath.Dir(cleanPath)
+	if parent == cleanPath {
+		parent = "" // volver a la lista de discos
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"current": cleanPath,
+		"parent":  parent,
+		"dirs":    dirs,
+	})
+}
+
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método no permitido"})
@@ -253,8 +340,10 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	if req.Role != "laptop" && req.Role != "tower" {
 		req.Role = "laptop"
 	}
+	req.Username = strings.TrimSpace(req.Username)
 	if req.Username == "" {
-		req.Username = "ivan"
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Debes escribir un usuario de acceso"})
+		return
 	}
 	if req.SharedDir == "" {
 		req.SharedDir = config.DefaultSharedDir(req.Role)

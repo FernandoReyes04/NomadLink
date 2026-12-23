@@ -98,7 +98,7 @@ func Load(path string) (*Manager, error) {
 			Role:            "laptop",
 			DeviceName:      host,
 			Port:            8443,
-			Username:        "ivan",
+			Username:        "",
 			AuthSecret:      randomHex(32),
 			SharedDir:       DefaultSharedDir("laptop"),
 			DriveLetter:     "Z:",

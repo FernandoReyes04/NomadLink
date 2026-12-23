@@ -21,7 +21,7 @@ export default function App() {
   const [lastFileEvent, setLastFileEvent] = useState(0)
 
   // Login
-  const [loginUser, setLoginUser] = useState('ivan')
+  const [loginUser, setLoginUser] = useState('')
   const [loginPass, setLoginPass] = useState('')
   const [loginErr, setLoginErr] = useState('')
 

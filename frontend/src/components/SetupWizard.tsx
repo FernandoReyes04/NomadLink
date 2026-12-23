@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react'
 import {
+  ArrowUp,
   CheckCircle2,
   ExternalLink,
+  Folder,
+  FolderOpen,
   HardDrive,
   Laptop,
   Monitor,
@@ -9,6 +12,7 @@ import {
   ShieldCheck,
   Wifi,
   AlertTriangle,
+  X,
 } from 'lucide-react'
 import { apiFetch, setToken } from '../api'
 import { PublicConfig, TailscaleStatus } from '../types'
@@ -25,11 +29,11 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
 
   const [role, setRole] = useState<'laptop' | 'tower'>(initialConfig.role || 'laptop')
   const [deviceName, setDeviceName] = useState(initialConfig.deviceName || '')
-  const [username, setUsername] = useState(initialConfig.username || 'ivan')
+  const [username, setUsername] = useState(initialConfig.username || '')
   const [password, setPassword] = useState('')
   const [sharedDir, setSharedDir] = useState(initialConfig.sharedDir || '')
   const [remoteUrl, setRemoteUrl] = useState(initialConfig.remoteUrl || '')
-  const [remoteUser, setRemoteUser] = useState(initialConfig.remoteUser || 'ivan')
+  const [remoteUser, setRemoteUser] = useState(initialConfig.remoteUser || '')
   const [remotePassword, setRemotePassword] = useState('')
   const [driveLetter, setDriveLetter] = useState(initialConfig.driveLetter || 'Z:')
   const [syncEnabled, setSyncEnabled] = useState(true)
@@ -38,6 +42,41 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
 
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+
+  // Explorador de carpetas local
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickerLoading, setPickerLoading] = useState(false)
+  const [pickerErr, setPickerErr] = useState('')
+  const [pickerCurrent, setPickerCurrent] = useState('')
+  const [pickerParent, setPickerParent] = useState('')
+  const [pickerQuick, setPickerQuick] = useState<{ name: string; path: string }[]>([])
+  const [pickerDirs, setPickerDirs] = useState<{ name: string; path: string }[]>([])
+
+  const browseLocalDir = async (targetPath: string) => {
+    setPickerLoading(true)
+    setPickerErr('')
+    try {
+      const res = await apiFetch<{
+        current: string
+        parent: string
+        quick?: { name: string; path: string }[]
+        dirs: { name: string; path: string }[]
+      }>(`/api/system/browse-dirs?path=${encodeURIComponent(targetPath)}`)
+      setPickerCurrent(res.current || '')
+      setPickerParent(res.parent || '')
+      if (res.quick) setPickerQuick(res.quick)
+      setPickerDirs(res.dirs || [])
+    } catch (err: any) {
+      setPickerErr(err.message || 'No se pudo abrir la carpeta')
+    } finally {
+      setPickerLoading(false)
+    }
+  }
+
+  const openFolderPicker = () => {
+    setPickerOpen(true)
+    browseLocalDir(sharedDir || '')
+  }
 
   const checkTailscale = async () => {
     setCheckingTs(true)
@@ -58,6 +97,10 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     setError('')
+    if (!username.trim()) {
+      setError('Escribe un nombre de usuario para iniciar sesión.')
+      return
+    }
     if (!password && !initialConfig.configured) {
       setError('Crea una contraseña de acceso para proteger tus archivos.')
       return
@@ -288,12 +331,22 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
                   <label className="block text-xs text-slate-400 mb-1">
                     {role === 'laptop' ? 'Carpeta de documentos a compartir' : 'Carpeta local de respaldo en Torre'}
                   </label>
-                  <input
-                    value={sharedDir}
-                    onChange={(e) => setSharedDir(e.target.value)}
-                    placeholder={role === 'laptop' ? 'C:\\NomadLink\\Archivos' : 'C:\\NomadLink\\Respaldo'}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
-                  />
+                  <div className="flex gap-2">
+                    <input
+                      value={sharedDir}
+                      onChange={(e) => setSharedDir(e.target.value)}
+                      placeholder={role === 'laptop' ? 'Selecciona una carpeta...' : 'Selecciona carpeta de respaldo...'}
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={openFolderPicker}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 shrink-0 transition"
+                    >
+                      <FolderOpen className="w-4 h-4 text-amber-400" />
+                      Examinar
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -303,6 +356,7 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
                   <input
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
+                    placeholder="Elige tu usuario"
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
                   />
                 </div>
@@ -370,7 +424,7 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
                       <input
                         value={remoteUser}
                         onChange={(e) => setRemoteUser(e.target.value)}
-                        placeholder="ivan"
+                        placeholder="Usuario configurado en la laptop"
                         className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
                       />
                     </div>
@@ -452,6 +506,111 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
           )}
         </div>
       </div>
+
+      {/* Modal Explorador de Carpetas Local */}
+      {pickerOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-xl bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[80vh]">
+            <div className="px-4 py-3.5 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <FolderOpen className="w-4 h-4 text-amber-400" />
+                Seleccionar Carpeta
+              </div>
+              <button
+                type="button"
+                onClick={() => setPickerOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-4 py-2.5 bg-slate-950/70 border-b border-slate-800 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => browseLocalDir(pickerParent)}
+                disabled={!pickerCurrent}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs text-slate-200"
+              >
+                <ArrowUp className="w-3.5 h-3.5" /> Subir
+              </button>
+              <button
+                type="button"
+                onClick={() => browseLocalDir('')}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
+              >
+                Discos
+              </button>
+              <div className="flex-1 text-xs font-mono text-slate-300 truncate px-2">
+                {pickerCurrent || 'Este equipo (Discos y accesos rápidos)'}
+              </div>
+            </div>
+
+            {pickerQuick.length > 0 && !pickerCurrent && (
+              <div className="px-4 pt-3 pb-1 flex flex-wrap gap-2">
+                {pickerQuick.map((q) => (
+                  <button
+                    type="button"
+                    key={q.path}
+                    onClick={() => browseLocalDir(q.path)}
+                    className="text-xs px-2.5 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200"
+                  >
+                    {q.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto p-3 space-y-1 min-h-[240px]">
+              {pickerLoading ? (
+                <div className="text-center text-xs text-slate-400 py-10">Cargando carpetas...</div>
+              ) : pickerErr ? (
+                <div className="text-center text-xs text-rose-400 py-6">{pickerErr}</div>
+              ) : pickerDirs.length === 0 ? (
+                <div className="text-center text-xs text-slate-500 py-10">No hay subcarpetas aquí</div>
+              ) : (
+                pickerDirs.map((d) => (
+                  <button
+                    type="button"
+                    key={d.path}
+                    onClick={() => browseLocalDir(d.path)}
+                    className="w-full px-3 py-2 rounded-xl hover:bg-slate-800/80 text-left flex items-center gap-2.5 text-sm text-slate-200 transition"
+                  >
+                    <Folder className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span className="truncate">{d.name}</span>
+                  </button>
+                ))
+              )}
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between gap-3">
+              <div className="text-xs text-slate-400 truncate">
+                {pickerCurrent ? `Elegida: ${pickerCurrent}` : 'Navega hasta la carpeta deseada'}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPickerOpen(false)}
+                  className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={!pickerCurrent}
+                  onClick={() => {
+                    setSharedDir(pickerCurrent)
+                    setPickerOpen(false)
+                  }}
+                  className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-semibold text-white"
+                >
+                  Seleccionar esta carpeta
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
