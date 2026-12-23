@@ -364,13 +364,13 @@ func (e *Engine) runHybridSync(cfg config.Config) {
 		}
 	}
 
-	// 2. Torre -> Laptop (modo híbrido: si se editó un archivo en la torre más recientemente que en la laptop)
+	// 2. Torre -> Laptop (modo híbrido: si se creó o editó un archivo en la torre más recientemente que en la laptop)
 	for _, lItem := range localItems {
 		if lItem.IsDir {
 			continue
 		}
 		rItem, exists := remoteMap[lItem.Path]
-		if exists && lItem.ModTime > rItem.ModTime+5 {
+		if !exists || lItem.ModTime > rItem.ModTime+2 {
 			if err := uploadToLaptop(client, baseURL, cfg, lItem); err == nil {
 				syncedCount++
 			}

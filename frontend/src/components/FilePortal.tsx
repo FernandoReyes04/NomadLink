@@ -3,11 +3,13 @@ import {
   ChevronRight,
   Download,
   Edit3,
+  ExternalLink,
   Eye,
   File,
   FileSpreadsheet,
   FileText,
   Folder,
+  FolderOpen,
   FolderPlus,
   Home,
   Image as ImageIcon,
@@ -44,10 +46,35 @@ export const FilePortal: React.FC<Props> = ({ lastFileEvent, sharedDir }) => {
   const [preview, setPreview] = useState<{ path: string; name: string; ext: string } | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const isLocalApp =
+    window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost'
 
   const showToast = (type: 'ok' | 'err', msg: string) => {
     setToast({ type, msg })
-    setTimeout(() => setToast(null), 3500)
+    setTimeout(() => setToast(null), 4000)
+  }
+
+  const openNativeFile = async (entry: FileEntry) => {
+    try {
+      const res = await apiFetch<{ message?: string }>('/api/files/open', {
+        method: 'POST',
+        body: JSON.stringify({ path: entry.path }),
+      })
+      showToast('ok', res.message || `Abriendo ${entry.name}...`)
+    } catch (err: any) {
+      showToast('err', err.message)
+    }
+  }
+
+  const revealInExplorer = async () => {
+    try {
+      await apiFetch('/api/files/reveal', {
+        method: 'POST',
+        body: JSON.stringify({ path: cwd }),
+      })
+    } catch (err: any) {
+      showToast('err', err.message)
+    }
   }
 
   const loadDir = useCallback(async (path: string) => {
@@ -236,6 +263,16 @@ export const FilePortal: React.FC<Props> = ({ lastFileEvent, sharedDir }) => {
             <Plus className="w-4 h-4 text-emerald-400" /> Nuevo Texto
           </button>
 
+          {isLocalApp && (
+            <button
+              onClick={revealInExplorer}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm transition"
+              title="Abrir esta carpeta en el Explorador de Windows"
+            >
+              <FolderOpen className="w-4 h-4 text-sky-400" /> Explorador
+            </button>
+          )}
+
           <button
             onClick={() => loadDir(cwd)}
             className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
@@ -347,6 +384,8 @@ export const FilePortal: React.FC<Props> = ({ lastFileEvent, sharedDir }) => {
                   onClick={() => {
                     if (entry.isDir) {
                       setCwd(entry.path)
+                    } else if (isLocalApp) {
+                      openNativeFile(entry)
                     } else if (entry.editable) {
                       openEditor(entry)
                     } else if (entry.previewable) {
@@ -369,11 +408,20 @@ export const FilePortal: React.FC<Props> = ({ lastFileEvent, sharedDir }) => {
                 </button>
 
                 <div className="flex items-center gap-1 shrink-0">
+                  {!entry.isDir && isLocalApp && (
+                    <button
+                      onClick={() => openNativeFile(entry)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 border border-indigo-500/30 text-indigo-200 text-xs font-semibold transition"
+                      title="Abrir directamente con su programa de Windows (sin descargar)"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" /> Abrir
+                    </button>
+                  )}
                   {entry.editable && (
                     <button
                       onClick={() => openEditor(entry)}
                       className="p-2 rounded-lg hover:bg-indigo-500/20 text-indigo-300"
-                      title="Editar en línea"
+                      title="Editor rápido integrado"
                     >
                       <Edit3 className="w-4 h-4" />
                     </button>

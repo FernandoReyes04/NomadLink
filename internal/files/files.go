@@ -50,6 +50,10 @@ var previewExts = map[string]bool{
 
 func IsInternalPath(rel string) bool {
 	norm := strings.TrimPrefix(filepath.ToSlash(rel), "/")
+	base := filepath.Base(norm)
+	if strings.HasPrefix(base, "~$") || strings.HasSuffix(strings.ToLower(base), ".tmp") || strings.HasSuffix(strings.ToLower(base), ".nomadtmp") {
+		return true
+	}
 	return norm == TrashFolder || strings.HasPrefix(norm, TrashFolder+"/") ||
 		norm == HistoryFolder || strings.HasPrefix(norm, HistoryFolder+"/")
 }

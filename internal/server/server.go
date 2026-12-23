@@ -7,9 +7,11 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -181,6 +183,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/files/mkdir", s.requireAuth(s.handleFilesMkdir))
 	s.mux.HandleFunc("/api/files/rename", s.requireAuth(s.handleFilesRename))
 	s.mux.HandleFunc("/api/files/delete", s.requireAuth(s.handleFilesDelete))
+	s.mux.HandleFunc("/api/files/open", s.requireAuth(s.handleFilesOpen))
+	s.mux.HandleFunc("/api/files/reveal", s.requireAuth(s.handleFilesReveal))
 
 	// Sincronización híbrida
 	s.mux.HandleFunc("/api/sync/manifest", s.requireAuth(s.handleSyncManifest))
@@ -779,6 +783,52 @@ func (s *Server) handleFilesDelete(w http.ResponseWriter, r *http.Request) {
 		Type: "file_changed",
 		Data: map[string]any{"path": req.Path, "action": "delete", "timestamp": time.Now().UnixMilli()},
 	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleFilesOpen abre el archivo directamente con su aplicación nativa de Windows (Excel, Word, PDF, etc.) sin descargarlo.
+func (s *Server) handleFilesOpen(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
+		return
+	}
+	full, _, err := files.ResolveSafe(s.cfgMgr.Get().SharedDir, req.Path)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if _, err := os.Stat(full); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Archivo no encontrado"})
+		return
+	}
+	cmd := exec.Command("cmd", "/c", "start", "", full)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := cmd.Start(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "No se pudo abrir el archivo: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": fmt.Sprintf("Abriendo %s en Windows. Al guardar y cerrar se sincronizará solo.", filepath.Base(full)),
+	})
+}
+
+// handleFilesReveal abre la carpeta actual en el Explorador de Windows.
+func (s *Server) handleFilesReveal(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	full, _, err := files.ResolveSafe(s.cfgMgr.Get().SharedDir, req.Path)
+	if err != nil {
+		full = s.cfgMgr.Get().SharedDir
+	}
+	_ = os.MkdirAll(full, 0755)
+	cmd := exec.Command("explorer", full)
+	_ = cmd.Start()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

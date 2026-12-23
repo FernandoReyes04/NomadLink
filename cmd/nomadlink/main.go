@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -16,7 +17,34 @@ import (
 	"nomadlink/internal/sysmon"
 )
 
-func openBrowser(url string) {
+// openAppWindow abre NomadLink como ventana de programa de escritorio (sin barra de navegador ni pestañas)
+// usando Microsoft Edge WebView/App Mode incluido en Windows 11 (con fallback a Chrome o navegador).
+func openAppWindow(url string) {
+	profileDir := filepath.Join(os.Getenv("LOCALAPPDATA"), "NomadLink", "AppWindow")
+	_ = os.MkdirAll(profileDir, 0755)
+
+	candidates := []string{
+		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
+		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+		`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
+	}
+	for _, exe := range candidates {
+		if _, err := os.Stat(exe); err == nil {
+			cmd := exec.Command(exe,
+				"--app="+url,
+				"--user-data-dir="+profileDir,
+				"--window-size=1240,800",
+				"--disable-extensions",
+				"--no-first-run",
+			)
+			if err := cmd.Start(); err == nil {
+				return
+			}
+		}
+	}
+
+	// Fallback si no se encuentra Edge/Chrome
 	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	_ = cmd.Start()
@@ -57,8 +85,8 @@ func main() {
 		log.Printf("NomadLink escuchando en %s", addr)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Printf("Error servidor HTTP: %v", err)
-			// Si ya hay otra instancia corriendo en ese puerto, solo abrir el panel y salir
-			openBrowser(localURL)
+			// Si ya hay otra instancia corriendo en ese puerto, solo abrir la ventana del programa y salir
+			openAppWindow(localURL)
 			os.Exit(0)
 		}
 	}()
@@ -72,15 +100,15 @@ func main() {
 		systray.SetTitle("NomadLink")
 		systray.SetTooltip("NomadLink — Servidor Personal Híbrido (Activo)")
 
-		mOpen := systray.AddMenuItem("Abrir Panel Web", "Abrir el portal y monitor de NomadLink")
+		mOpen := systray.AddMenuItem("Abrir NomadLink", "Abrir la ventana principal de NomadLink")
 		mFolder := systray.AddMenuItem("Abrir Carpeta de Archivos", "Abrir carpeta local sincronizada")
 		systray.AddSeparator()
 		mQuit := systray.AddMenuItem("Salir de NomadLink", "Detener el servidor")
 
 		if !*minimized {
 			go func() {
-				time.Sleep(600 * time.Millisecond)
-				openBrowser(localURL)
+				time.Sleep(500 * time.Millisecond)
+				openAppWindow(localURL)
 			}()
 		}
 
@@ -88,7 +116,7 @@ func main() {
 			for {
 				select {
 				case <-mOpen.ClickedCh:
-					openBrowser(localURL)
+					openAppWindow(localURL)
 				case <-mFolder.ClickedCh:
 					openFolder(cfgMgr.Get().SharedDir)
 				case <-mQuit.ClickedCh:
