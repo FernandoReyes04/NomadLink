@@ -11,7 +11,7 @@
 
 ---
 
-## Guía rápida para Iván (Paso a Paso)
+## Guía rápida (Paso a Paso)
 
 ### 1. Instalar Tailscale en ambos equipos
 1. Descarga Tailscale para Windows en la **Laptop** y en la **Torre**: https://tailscale.com/download/windows
