@@ -1,0 +1,745 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"nomadlink/internal/auth"
+	"nomadlink/internal/config"
+	"nomadlink/internal/dav"
+	"nomadlink/internal/files"
+	"nomadlink/internal/syncer"
+	"nomadlink/internal/sysmon"
+	"nomadlink/internal/tailscale"
+	"nomadlink/web"
+)
+
+type WSMessage struct {
+	Type string `json:"type"`
+	Data any    `json:"data"`
+}
+
+type Hub struct {
+	mu      sync.Mutex
+	clients map[*websocket.Conn]bool
+}
+
+func NewHub() *Hub {
+	return &Hub{clients: make(map[*websocket.Conn]bool)}
+}
+
+func (h *Hub) Add(c *websocket.Conn) {
+	h.mu.Lock()
+	h.clients[c] = true
+	h.mu.Unlock()
+}
+
+func (h *Hub) Remove(c *websocket.Conn) {
+	h.mu.Lock()
+	delete(h.clients, c)
+	_ = c.Close()
+	h.mu.Unlock()
+}
+
+func (h *Hub) Broadcast(msg WSMessage) {
+	payload, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for c := range h.clients {
+		_ = c.SetWriteDeadline(time.Now().Add(4 * time.Second))
+		if err := c.WriteMessage(websocket.TextMessage, payload); err != nil {
+			delete(h.clients, c)
+			_ = c.Close()
+		}
+	}
+}
+
+type Server struct {
+	cfgMgr  *config.Manager
+	monitor *sysmon.Monitor
+	syncEng *syncer.Engine
+	hub     *Hub
+	mux     *http.ServeMux
+}
+
+var upgrader = websocket.Upgrader{
+	CheckOrigin: func(r *http.Request) bool { return true },
+}
+
+func New(cfgMgr *config.Manager, monitor *sysmon.Monitor) *Server {
+	s := &Server{
+		cfgMgr:  cfgMgr,
+		monitor: monitor,
+		hub:     NewHub(),
+		mux:     http.NewServeMux(),
+	}
+	s.syncEng = syncer.NewEngine(
+		cfgMgr,
+		func(changedPath string) {
+			s.hub.Broadcast(WSMessage{
+				Type: "file_changed",
+				Data: map[string]any{"path": changedPath, "timestamp": time.Now().UnixMilli()},
+			})
+		},
+		func(st syncer.Status) {
+			s.hub.Broadcast(WSMessage{Type: "sync_status", Data: st})
+		},
+	)
+	s.routes()
+	return s
+}
+
+func (s *Server) StartBackground() {
+	s.syncEng.Start()
+
+	// Recolección de métricas cada 2 segundos y broadcast a todos los clientes WebSocket
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			cfg := s.cfgMgr.Get()
+			m, newAlerts := s.monitor.Collect(cfg.SharedDir, cfg.AlertBatteryPct, cfg.AlertDiskPct)
+			s.hub.Broadcast(WSMessage{Type: "metrics", Data: m})
+			for _, a := range newAlerts {
+				s.hub.Broadcast(WSMessage{Type: "alert", Data: a})
+			}
+		}
+	}()
+}
+
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !auth.VerifyRequest(s.cfgMgr.Get(), r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "No autorizado"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) routes() {
+	// WebDAV integrado
+	s.mux.Handle("/dav/", dav.NewHandler(s.cfgMgr, func(p string) {
+		s.hub.Broadcast(WSMessage{
+			Type: "file_changed",
+			Data: map[string]any{"path": p, "source": "webdav", "timestamp": time.Now().UnixMilli()},
+		})
+	}))
+	s.mux.Handle("/dav", dav.NewHandler(s.cfgMgr, nil))
+
+	// Endpoints públicos (estado inicial, Tailscale para wizard, login)
+	s.mux.HandleFunc("/api/status", s.handleStatus)
+	s.mux.HandleFunc("/api/tailscale", s.handleTailscale)
+	s.mux.HandleFunc("/api/setup", s.handleSetup)
+	s.mux.HandleFunc("/api/login", s.handleLogin)
+
+	// Endpoints autenticados
+	s.mux.HandleFunc("/api/config", s.requireAuth(s.handleConfig))
+	s.mux.HandleFunc("/api/metrics", s.requireAuth(s.handleMetrics))
+
+	// Controles de Windows 11 y Unidad Z:
+	s.mux.HandleFunc("/api/system/power-hybrid", s.requireAuth(s.handlePowerHybrid))
+	s.mux.HandleFunc("/api/system/autostart", s.requireAuth(s.handleAutoStart))
+	s.mux.HandleFunc("/api/system/lock", s.requireAuth(s.handleLock))
+	s.mux.HandleFunc("/api/system/suspend", s.requireAuth(s.handleSuspend))
+	s.mux.HandleFunc("/api/drive/mount", s.requireAuth(s.handleMountDrive))
+	s.mux.HandleFunc("/api/drive/unmount", s.requireAuth(s.handleUnmountDrive))
+	s.mux.HandleFunc("/api/drive/prepare-windows", s.requireAuth(s.handlePrepareWebDAV))
+
+	// Portal de archivos
+	s.mux.HandleFunc("/api/files/list", s.requireAuth(s.handleFilesList))
+	s.mux.HandleFunc("/api/files/search", s.requireAuth(s.handleFilesSearch))
+	s.mux.HandleFunc("/api/files/upload", s.requireAuth(s.handleFilesUpload))
+	s.mux.HandleFunc("/api/files/download", s.requireAuth(s.handleFilesDownload))
+	s.mux.HandleFunc("/api/files/text", s.requireAuth(s.handleFilesText))
+	s.mux.HandleFunc("/api/files/mkdir", s.requireAuth(s.handleFilesMkdir))
+	s.mux.HandleFunc("/api/files/rename", s.requireAuth(s.handleFilesRename))
+	s.mux.HandleFunc("/api/files/delete", s.requireAuth(s.handleFilesDelete))
+
+	// Sincronización híbrida
+	s.mux.HandleFunc("/api/sync/manifest", s.requireAuth(s.handleSyncManifest))
+	s.mux.HandleFunc("/api/sync/status", s.requireAuth(s.handleSyncStatus))
+	s.mux.HandleFunc("/api/sync/now", s.requireAuth(s.handleSyncNow))
+
+	// WebSocket
+	s.mux.HandleFunc("/ws", s.handleWS)
+
+	// Frontend embebido (SPA)
+	dist, err := web.DistFS()
+	if err == nil {
+		fileServer := http.FileServer(http.FS(dist))
+		s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			path := strings.TrimPrefix(r.URL.Path, "/")
+			if path == "" {
+				path = "index.html"
+			}
+			if _, err := fs.Stat(dist, path); err != nil {
+				r.URL.Path = "/"
+			}
+			fileServer.ServeHTTP(w, r)
+		})
+	}
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfgMgr.Public()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":       "1.0.0",
+		"config":        cfg,
+		"authenticated": auth.VerifyRequest(s.cfgMgr.Get(), r),
+		"driveMounted":  dav.IsDriveMounted(cfg.DriveLetter),
+	})
+}
+
+func (s *Server) handleTailscale(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, tailscale.GetStatus())
+}
+
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método no permitido"})
+		return
+	}
+	cur := s.cfgMgr.Get()
+	if cur.Configured && !auth.VerifyRequest(cur, r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Ya configurado; inicia sesión para modificar"})
+		return
+	}
+
+	var req struct {
+		Role            string `json:"role"`
+		DeviceName      string `json:"deviceName"`
+		Username        string `json:"username"`
+		Password        string `json:"password"`
+		SharedDir       string `json:"sharedDir"`
+		RemoteURL       string `json:"remoteUrl"`
+		RemoteUser      string `json:"remoteUser"`
+		RemotePassword  string `json:"remotePassword"`
+		DriveLetter     string `json:"driveLetter"`
+		SyncEnabled     bool   `json:"syncEnabled"`
+		ApplyHybridPwr  bool   `json:"applyHybridPower"`
+		EnableAutoStart bool   `json:"enableAutoStart"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
+		return
+	}
+
+	if req.Role != "laptop" && req.Role != "tower" {
+		req.Role = "laptop"
+	}
+	if req.Username == "" {
+		req.Username = "ivan"
+	}
+	if req.SharedDir == "" {
+		req.SharedDir = config.DefaultSharedDir(req.Role)
+	}
+	if req.DriveLetter == "" {
+		req.DriveLetter = "Z:"
+	}
+
+	var passHash string
+	if req.Password != "" {
+		var err error
+		passHash, err = auth.HashPassword(req.Password)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Error guardando contraseña"})
+			return
+		}
+	} else if cur.PasswordHash != "" {
+		passHash = cur.PasswordHash
+	} else {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Debes definir una contraseña de acceso"})
+		return
+	}
+
+	var warnings []string
+	hybridOK := cur.HybridPowerSet
+	if req.ApplyHybridPwr {
+		if err := sysmon.ApplyHybridPowerPlan(); err != nil {
+			warnings = append(warnings, "No se pudo aplicar plan de energía híbrido: "+err.Error())
+		} else {
+			hybridOK = true
+		}
+	}
+	autoStartOK := cur.AutoStartSet
+	if req.EnableAutoStart {
+		if err := sysmon.SetAutoStart(true); err != nil {
+			warnings = append(warnings, "No se pudo activar inicio automático: "+err.Error())
+		} else {
+			autoStartOK = true
+		}
+	}
+
+	err := s.cfgMgr.Update(func(c *config.Config) {
+		c.Configured = true
+		c.Role = req.Role
+		if req.DeviceName != "" {
+			c.DeviceName = req.DeviceName
+		}
+		c.Username = req.Username
+		c.PasswordHash = passHash
+		c.SharedDir = req.SharedDir
+		c.RemoteURL = strings.TrimSuffix(strings.TrimSpace(req.RemoteURL), "/")
+		c.RemoteUser = req.RemoteUser
+		if req.RemotePassword != "" {
+			c.RemotePassword = req.RemotePassword
+		}
+		c.DriveLetter = req.DriveLetter
+		c.SyncEnabled = req.SyncEnabled
+		c.HybridPowerSet = hybridOK
+		c.AutoStartSet = autoStartOK
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	updated := s.cfgMgr.Get()
+	token := auth.CreateToken(updated.AuthSecret, updated.Username, 7*24*time.Hour)
+	s.monitor.PushCustomAlert("info", "Configuración guardada", fmt.Sprintf("NomadLink configurado en modo %s.", updated.Role))
+	if updated.Role == "tower" {
+		s.syncEng.TriggerSyncNow()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"token":    token,
+		"config":   s.cfgMgr.Public(),
+		"warnings": warnings,
+	})
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método no permitido"})
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
+		return
+	}
+	cfg := s.cfgMgr.Get()
+	if !strings.EqualFold(req.Username, cfg.Username) || !auth.CheckPassword(cfg.PasswordHash, req.Password) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Usuario o contraseña incorrectos"})
+		return
+	}
+	token := auth.CreateToken(cfg.AuthSecret, cfg.Username, 7*24*time.Hour)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token":  token,
+		"config": s.cfgMgr.Public(),
+	})
+}
+
+func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, s.cfgMgr.Public())
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método no permitido"})
+		return
+	}
+	var req struct {
+		DeviceName      string `json:"deviceName"`
+		SharedDir       string `json:"sharedDir"`
+		RemoteURL       string `json:"remoteUrl"`
+		RemoteUser      string `json:"remoteUser"`
+		RemotePassword  string `json:"remotePassword"`
+		DriveLetter     string `json:"driveLetter"`
+		SyncEnabled     *bool  `json:"syncEnabled"`
+		SyncIntervalSec int    `json:"syncIntervalSec"`
+		AlertBatteryPct int    `json:"alertBatteryPct"`
+		AlertDiskPct    int    `json:"alertDiskPct"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
+		return
+	}
+	err := s.cfgMgr.Update(func(c *config.Config) {
+		if req.DeviceName != "" {
+			c.DeviceName = req.DeviceName
+		}
+		if req.SharedDir != "" {
+			c.SharedDir = req.SharedDir
+		}
+		if req.RemoteURL != "" {
+			c.RemoteURL = strings.TrimSuffix(strings.TrimSpace(req.RemoteURL), "/")
+		}
+		if req.RemoteUser != "" {
+			c.RemoteUser = req.RemoteUser
+		}
+		if req.RemotePassword != "" {
+			c.RemotePassword = req.RemotePassword
+		}
+		if req.DriveLetter != "" {
+			c.DriveLetter = req.DriveLetter
+		}
+		if req.SyncEnabled != nil {
+			c.SyncEnabled = *req.SyncEnabled
+		}
+		if req.SyncIntervalSec >= 5 {
+			c.SyncIntervalSec = req.SyncIntervalSec
+		}
+		if req.AlertBatteryPct >= 5 && req.AlertBatteryPct <= 95 {
+			c.AlertBatteryPct = req.AlertBatteryPct
+		}
+		if req.AlertDiskPct >= 50 && req.AlertDiskPct <= 99 {
+			c.AlertDiskPct = req.AlertDiskPct
+		}
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cfgMgr.Public())
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	m, alerts := s.monitor.Latest()
+	if m.Timestamp == 0 {
+		cfg := s.cfgMgr.Get()
+		m, _ = s.monitor.Collect(cfg.SharedDir, cfg.AlertBatteryPct, cfg.AlertDiskPct)
+		_, alerts = s.monitor.Latest()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"metrics":      m,
+		"alerts":       alerts,
+		"sync":         s.syncEng.GetStatus(),
+		"driveMounted": dav.IsDriveMounted(s.cfgMgr.Get().DriveLetter),
+	})
+}
+
+func (s *Server) handlePowerHybrid(w http.ResponseWriter, r *http.Request) {
+	if err := sysmon.ApplyHybridPowerPlan(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	_ = s.cfgMgr.Update(func(c *config.Config) { c.HybridPowerSet = true })
+	a := s.monitor.PushCustomAlert("info", "Modo Híbrido Activado", "Tapa cerrada con cargador = Encendida. Con batería = Suspender.")
+	s.hub.Broadcast(WSMessage{Type: "alert", Data: a})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAutoStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enable bool `json:"enable"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := sysmon.SetAutoStart(req.Enable); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	_ = s.cfgMgr.Update(func(c *config.Config) { c.AutoStartSet = req.Enable })
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": req.Enable})
+}
+
+func (s *Server) handleLock(w http.ResponseWriter, r *http.Request) {
+	if err := sysmon.LockScreen(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleSuspend(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Suspendiendo equipo..."})
+	go func() {
+		time.Sleep(1 * time.Second)
+		_ = sysmon.SuspendSystem()
+	}()
+}
+
+func (s *Server) handleMountDrive(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfgMgr.Get()
+	if cfg.RemoteURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Configura primero la dirección de la laptop"})
+		return
+	}
+	msg, err := dav.MountDrive(cfg.DriveLetter, cfg.RemoteURL, cfg.RemoteUser, cfg.RemotePassword)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg, "driveMounted": true})
+}
+
+func (s *Server) handleUnmountDrive(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfgMgr.Get()
+	msg, err := dav.UnmountDrive(cfg.DriveLetter)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg, "driveMounted": false})
+}
+
+func (s *Server) handlePrepareWebDAV(w http.ResponseWriter, r *http.Request) {
+	if err := dav.EnableWindowsWebDAV(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Debes aceptar el permiso de Administrador (UAC) para habilitar WebDAV en Windows 11: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Windows 11 preparado para montar unidades WebDAV hasta 4 GB."})
+}
+
+func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
+	rel := r.URL.Query().Get("path")
+	entries, err := files.ListDir(s.cfgMgr.Get().SharedDir, rel)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": rel, "entries": entries})
+}
+
+func (s *Server) handleFilesSearch(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	entries, err := files.Search(s.cfgMgr.Get().SharedDir, q)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"query": q, "entries": entries})
+}
+
+// handleFilesUpload usa MultipartReader en streaming para soportar archivos de varios GB sin consumir RAM.
+func (s *Server) handleFilesUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método no permitido"})
+		return
+	}
+	dir := r.URL.Query().Get("dir")
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Formato multipart inválido: " + err.Error()})
+		return
+	}
+
+	root := s.cfgMgr.Get().SharedDir
+	uploaded := make([]map[string]any, 0)
+
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Error leyendo archivo: " + err.Error()})
+			return
+		}
+		filename := part.FileName()
+		if filename == "" {
+			_ = part.Close()
+			continue
+		}
+		savedRel, size, err := files.SaveStream(root, dir, filename, part)
+		_ = part.Close()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		uploaded = append(uploaded, map[string]any{"path": savedRel, "size": size})
+		s.hub.Broadcast(WSMessage{
+			Type: "file_changed",
+			Data: map[string]any{"path": savedRel, "action": "upload", "timestamp": time.Now().UnixMilli()},
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uploaded": uploaded})
+}
+
+func (s *Server) handleFilesDownload(w http.ResponseWriter, r *http.Request) {
+	rel := r.URL.Query().Get("path")
+	full, _, err := files.ResolveSafe(s.cfgMgr.Get().SharedDir, rel)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	info, err := os.Stat(full)
+	if err != nil || info.IsDir() {
+		http.Error(w, "Archivo no encontrado", http.StatusNotFound)
+		return
+	}
+	if r.URL.Query().Get("inline") != "1" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filepath.Base(full)))
+	}
+	http.ServeFile(w, r, full)
+}
+
+func (s *Server) handleFilesText(w http.ResponseWriter, r *http.Request) {
+	root := s.cfgMgr.Get().SharedDir
+	if r.Method == http.MethodGet {
+		rel := r.URL.Query().Get("path")
+		content, err := files.ReadText(root, rel, 10*1024*1024)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"path": rel, "content": content})
+		return
+	}
+	if r.Method == http.MethodPost {
+		var req struct {
+			Path    string `json:"path"`
+			Content string `json:"content"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
+			return
+		}
+		if err := files.WriteText(root, req.Path, req.Content); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		s.hub.Broadcast(WSMessage{
+			Type: "file_changed",
+			Data: map[string]any{"path": req.Path, "action": "edit", "timestamp": time.Now().UnixMilli()},
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método no permitido"})
+}
+
+func (s *Server) handleFilesMkdir(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
+		return
+	}
+	full, cleanRel, err := files.ResolveSafe(s.cfgMgr.Get().SharedDir, req.Path)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := os.MkdirAll(full, 0755); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.hub.Broadcast(WSMessage{
+		Type: "file_changed",
+		Data: map[string]any{"path": cleanRel, "action": "mkdir", "timestamp": time.Now().UnixMilli()},
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": cleanRel})
+}
+
+func (s *Server) handleFilesRename(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path    string `json:"path"`
+		NewName string `json:"newName"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
+		return
+	}
+	newRel, err := files.RenamePath(s.cfgMgr.Get().SharedDir, req.Path, req.NewName)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.hub.Broadcast(WSMessage{
+		Type: "file_changed",
+		Data: map[string]any{"path": newRel, "action": "rename", "timestamp": time.Now().UnixMilli()},
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": newRel})
+}
+
+func (s *Server) handleFilesDelete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
+		return
+	}
+	if err := files.MoveToTrash(s.cfgMgr.Get().SharedDir, req.Path); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.hub.Broadcast(WSMessage{
+		Type: "file_changed",
+		Data: map[string]any{"path": req.Path, "action": "delete", "timestamp": time.Now().UnixMilli()},
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleSyncManifest(w http.ResponseWriter, r *http.Request) {
+	items, err := files.BuildManifest(s.cfgMgr.Get().SharedDir)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleSyncStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.syncEng.GetStatus())
+}
+
+func (s *Server) handleSyncNow(w http.ResponseWriter, r *http.Request) {
+	s.syncEng.TriggerSyncNow()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
+	if !auth.VerifyRequest(s.cfgMgr.Get(), r) {
+		http.Error(w, "No autorizado", http.StatusUnauthorized)
+		return
+	}
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	s.hub.Add(conn)
+
+	// Enviar snapshot inicial inmediatamente
+	m, alerts := s.monitor.Latest()
+	_ = conn.WriteJSON(WSMessage{Type: "metrics", Data: m})
+	_ = conn.WriteJSON(WSMessage{Type: "alerts", Data: alerts})
+	_ = conn.WriteJSON(WSMessage{Type: "sync_status", Data: s.syncEng.GetStatus()})
+
+	go func() {
+		defer s.hub.Remove(conn)
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}

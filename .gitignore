@@ -1,0 +1,15 @@
+# Binarios compilados
+*.exe
+/NomadLink.exe
+/dist/
+/web/dist/
+!/web/dist/.gitkeep
+
+# Frontend
+/frontend/node_modules/
+/frontend/.vite/
+
+# Configuraciones locales y logs
+*.log
+config.json
+.env
