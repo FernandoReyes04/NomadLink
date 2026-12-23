@@ -160,6 +160,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/setup", s.handleSetup)
 	s.mux.HandleFunc("/api/login", s.handleLogin)
 	s.mux.HandleFunc("/api/system/browse-dirs", s.handleBrowseDirs)
+	s.mux.HandleFunc("/api/system/pick-folder", s.handlePickFolder)
 
 	// Endpoints autenticados
 	s.mux.HandleFunc("/api/config", s.requireAuth(s.handleConfig))
@@ -223,6 +224,49 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTailscale(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tailscale.GetStatus())
+}
+
+// handlePickFolder abre el selector de carpetas nativo de Windows 11 siempre al frente.
+func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
+	cur := s.cfgMgr.Get()
+	if cur.Configured && !auth.VerifyRequest(cur, r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "No autorizado"})
+		return
+	}
+
+	psScript := `
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.StartPosition = 'CenterScreen'
+$owner.ShowInTaskbar = $false
+$owner.Opacity = 0
+$owner.Show()
+$owner.Activate()
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+$dlg.Description = 'Selecciona la carpeta para NomadLink'
+$dlg.UseDescriptionForTitle = $true
+$dlg.ShowNewFolderButton = $true
+$res = $dlg.ShowDialog($owner)
+$owner.Close()
+if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    Write-Output $dlg.SelectedPath
+}
+`
+	cmd := exec.Command("powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", psScript)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.Output()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "No se pudo abrir el selector de carpetas de Windows"})
+		return
+	}
+	selected := strings.TrimSpace(string(out))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"cancelled": selected == "",
+		"path":      selected,
+	})
 }
 
 // handleBrowseDirs permite navegar unidades y carpetas locales desde el asistente para elegir la carpeta a compartir.

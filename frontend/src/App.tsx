@@ -180,7 +180,7 @@ export default function App() {
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* Topbar */}
       <header className="sticky top-0 z-30 bg-slate-950/85 backdrop-blur border-b border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-4">
+        <div className="w-full px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center">
               <HardDrive className="w-5 h-5 text-indigo-400" />
@@ -240,7 +240,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6">
+      <main className="flex-1 w-full px-6 py-6">
         {tab === 'monitor' ? (
           <DashboardMonitor
             config={config}

@@ -34,7 +34,7 @@ func openAppWindow(url string) {
 			cmd := exec.Command(exe,
 				"--app="+url,
 				"--user-data-dir="+profileDir,
-				"--window-size=1240,800",
+				"--start-maximized",
 				"--disable-extensions",
 				"--no-first-run",
 			)
