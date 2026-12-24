@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { Activity, FolderOpen, LogOut, Settings, Wifi } from 'lucide-react'
+import { Activity, FolderOpen, LogOut, Moon, Settings, Sun, Wifi } from 'lucide-react'
 import { apiFetch, getToken, setToken } from './api'
 import { DashboardMonitor } from './components/DashboardMonitor'
 import { FilePortal } from './components/FilePortal'
@@ -19,6 +19,12 @@ export default function App() {
   const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null)
   const [wsConnected, setWsConnected] = useState(false)
   const [lastFileEvent, setLastFileEvent] = useState(0)
+  const [darkMode, setDarkMode] = useState<boolean>(() => localStorage.getItem('p2p_theme') === 'dark')
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode)
+    localStorage.setItem('p2p_theme', darkMode ? 'dark' : 'light')
+  }, [darkMode])
 
   // Login
   const [loginUser, setLoginUser] = useState('')
@@ -184,18 +190,18 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col">
       {/* Topbar Liquid Glass */}
-      <header className="sticky top-0 z-30 bg-white/70 backdrop-blur-2xl border-b border-slate-200/80 shadow-[0_1px_12px_rgba(15,23,42,0.04)]">
+      <header className="sticky top-0 z-30 bg-white/70 dark:bg-slate-900/75 backdrop-blur-2xl border-b border-slate-200/80 dark:border-slate-800 shadow-[0_1px_12px_rgba(15,23,42,0.04)]">
         <div className="w-full px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <img src="/icon.svg" alt="P2P" className="w-9 h-9 rounded-xl shadow-sm" />
             <div>
-              <div className="font-bold text-slate-900 text-sm tracking-tight leading-tight flex items-center gap-1.5">
+              <div className="font-bold text-slate-900 dark:text-white text-sm tracking-tight leading-tight flex items-center gap-1.5">
                 P2P
-                <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-900/5 text-slate-600 border border-slate-200/80">
+                <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-900/5 dark:bg-white/10 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
                   Peer-to-Peer
                 </span>
               </div>
-              <div className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
                 <span className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-500' : 'bg-amber-500'}`} />
                 {config.role === 'server' ? 'Modo Servidor' : 'Modo Cliente + Respaldo'}
               </div>
@@ -203,38 +209,59 @@ export default function App() {
           </div>
 
           {/* Segmented Control estilo Tahoe */}
-          <nav className="flex items-center gap-1 bg-slate-200/70 p-1 rounded-full border border-slate-300/60 shadow-inner">
+          <nav className="flex items-center gap-1 bg-slate-200/70 dark:bg-slate-800/80 p-1 rounded-full border border-slate-300/60 dark:border-slate-700 shadow-inner">
             <button
               onClick={() => setTab('monitor')}
               className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold transition ${
                 tab === 'monitor'
-                  ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm border border-slate-200/80 dark:border-slate-600'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Activity className="w-3.5 h-3.5 text-[#0066FF]" /> Monitor y Alertas
+              <Activity className="w-3.5 h-3.5 text-[#0066FF] dark:text-blue-400" /> Monitor y Alertas
             </button>
             <button
               onClick={() => setTab('files')}
               className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold transition ${
                 tab === 'files'
-                  ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm border border-slate-200/80 dark:border-slate-600'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <FolderOpen className="w-3.5 h-3.5 text-[#0066FF]" /> Archivos
+              <FolderOpen className="w-3.5 h-3.5 text-[#0066FF] dark:text-blue-400" /> Archivos
             </button>
           </nav>
 
           <div className="flex items-center gap-2">
             {tailscale?.running && (
-              <span className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
-                <Wifi className="w-3.5 h-3.5 text-emerald-600" /> {tailscale.selfIp}
+              <span className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-semibold">
+                <Wifi className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> {tailscale.selfIp}
               </span>
             )}
+
+            {/* Switch Modo Claro / Oscuro */}
+            <button
+              type="button"
+              onClick={() => setDarkMode((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full glass-btn-secondary text-xs font-semibold"
+              title={darkMode ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+            >
+              {darkMode ? (
+                <>
+                  <Sun className="w-3.5 h-3.5 text-amber-400" />
+                  <span className="hidden sm:inline">Claro</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="w-3.5 h-3.5 text-slate-700" />
+                  <span className="hidden sm:inline">Oscuro</span>
+                </>
+              )}
+            </button>
+
             <button
               onClick={() => setTab('setup')}
-              className="p-2 rounded-full glass-btn-secondary text-slate-600 hover:text-slate-900"
+              className="p-2 rounded-full glass-btn-secondary text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
               title="Configuración y Enlace"
             >
               <Settings className="w-4 h-4" />
@@ -244,7 +271,7 @@ export default function App() {
                 setToken('')
                 setAuthenticated(false)
               }}
-              className="p-2 rounded-full glass-btn-secondary text-slate-600 hover:text-red-600"
+              className="p-2 rounded-full glass-btn-secondary text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400"
               title="Cerrar sesión"
             >
               <LogOut className="w-4 h-4" />

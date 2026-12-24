@@ -467,11 +467,11 @@ export const FilePortal: React.FC<Props> = ({ lastFileEvent, sharedDir }) => {
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-slate-200/70">
+          <div className="divide-y divide-slate-200/70 dark:divide-slate-800/80">
             {entries.map((entry) => (
               <div
                 key={entry.path}
-                className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-white/70 transition group"
+                className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-white/70 dark:hover:bg-slate-800/50 transition group"
               >
                 <button
                   onClick={() => {
@@ -491,8 +491,8 @@ export const FilePortal: React.FC<Props> = ({ lastFileEvent, sharedDir }) => {
                 >
                   {renderIcon(entry)}
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-slate-900 truncate">{entry.name}</div>
-                    <div className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
+                    <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">{entry.name}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 mt-0.5">
                       <span>{entry.isDir ? 'Carpeta' : formatBytes(entry.size)}</span>
                       <span>·</span>
                       <span>{new Date(entry.modTime).toLocaleString()}</span>
@@ -500,57 +500,77 @@ export const FilePortal: React.FC<Props> = ({ lastFileEvent, sharedDir }) => {
                   </div>
                 </button>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {!entry.isDir && isLocalApp && (
+                {/* Rejilla fija de columnas para que todos los botones queden 100% alineados en todas las filas */}
+                <div className="grid grid-cols-[84px_34px_34px_92px_34px] items-center gap-2 shrink-0">
+                  <div className="flex justify-center">
+                    {!entry.isDir && isLocalApp ? (
+                      <button
+                        onClick={() => openNativeFile(entry)}
+                        className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-full glass-btn-primary text-xs font-semibold"
+                        title="Abrir directamente en Windows (sin descargar)"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" /> Abrir
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                  </div>
+
+                  <div className="flex justify-center">
+                    {entry.editable ? (
+                      <button
+                        onClick={() => openEditor(entry)}
+                        className="w-8 h-8 inline-flex items-center justify-center rounded-full glass-btn-secondary text-slate-600 dark:text-slate-300 hover:text-[#0066FF]"
+                        title="Editor rápido integrado"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                    ) : !entry.isDir && entry.previewable ? (
+                      <button
+                        onClick={() => setPreview({ path: entry.path, name: entry.name, ext: entry.ext })}
+                        className="w-8 h-8 inline-flex items-center justify-center rounded-full glass-btn-secondary text-slate-600 dark:text-slate-300 hover:text-[#0066FF]"
+                        title="Previsualizar"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                      </button>
+                    ) : (
+                      <span className="w-8 h-8" />
+                    )}
+                  </div>
+
+                  <div className="flex justify-center">
+                    {!entry.isDir ? (
+                      <a
+                        href={fileDownloadUrl(entry.path, false)}
+                        className="w-8 h-8 inline-flex items-center justify-center rounded-full glass-btn-secondary text-slate-600 dark:text-slate-300 hover:text-emerald-600"
+                        title="Descargar copia"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </a>
+                    ) : (
+                      <span className="w-8 h-8" />
+                    )}
+                  </div>
+
+                  <div className="flex justify-center">
                     <button
-                      onClick={() => openNativeFile(entry)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full glass-btn-primary text-xs font-semibold"
-                      title="Abrir directamente en Windows (sin descargar)"
+                      onClick={() => handleRename(entry)}
+                      className="w-full py-1.5 text-xs font-semibold rounded-full glass-btn-secondary text-slate-700 dark:text-slate-200 text-center"
+                      title="Renombrar"
                     >
-                      <ExternalLink className="w-3.5 h-3.5" /> Abrir
+                      Renombrar
                     </button>
-                  )}
-                  {entry.editable && (
+                  </div>
+
+                  <div className="flex justify-center">
                     <button
-                      onClick={() => openEditor(entry)}
-                      className="p-2 rounded-full glass-btn-secondary text-slate-600 hover:text-[#0066FF]"
-                      title="Editor rápido integrado"
+                      onClick={() => handleDelete(entry)}
+                      className="w-8 h-8 inline-flex items-center justify-center rounded-full glass-btn-secondary text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 hover:border-red-200"
+                      title="Mover a papelera"
                     >
-                      <Edit3 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
-                  )}
-                  {!entry.isDir && entry.previewable && !entry.editable && (
-                    <button
-                      onClick={() => setPreview({ path: entry.path, name: entry.name, ext: entry.ext })}
-                      className="p-2 rounded-full glass-btn-secondary text-slate-600 hover:text-[#0066FF]"
-                      title="Previsualizar"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                  {!entry.isDir && (
-                    <a
-                      href={fileDownloadUrl(entry.path, false)}
-                      className="p-2 rounded-full glass-btn-secondary text-slate-600 hover:text-emerald-600"
-                      title="Descargar copia"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                    </a>
-                  )}
-                  <button
-                    onClick={() => handleRename(entry)}
-                    className="px-3 py-1.5 text-xs font-semibold rounded-full glass-btn-secondary text-slate-700"
-                    title="Renombrar"
-                  >
-                    Renombrar
-                  </button>
-                  <button
-                    onClick={() => handleDelete(entry)}
-                    className="p-2 rounded-full glass-btn-secondary text-red-600 hover:bg-red-50 hover:border-red-200"
-                    title="Mover a papelera"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  </div>
                 </div>
               </div>
             ))}

@@ -46,7 +46,6 @@ export const DashboardMonitor: React.FC<Props> = ({
 }) => {
   const [actionMsg, setActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [monitorTarget, setMonitorTarget] = useState<'remote' | 'local'>('remote')
   const [quickFolders, setQuickFolders] = useState<SharedFolder[]>([])
   const [modal, setModal] = useState<GlassModalConfig | null>(null)
 
@@ -107,11 +106,14 @@ export const DashboardMonitor: React.FC<Props> = ({
     }
   }
 
-  // En modo Cliente, el usuario puede alternar entre monitorear el Servidor remoto o Este Equipo (Cliente)
-  const canViewRemote = config.role === 'client' && !!sync?.remoteMetrics
-  const showingRemote = canViewRemote && monitorTarget === 'remote'
-  const activeMetrics = showingRemote ? sync!.remoteMetrics! : metrics
-  const activeAlerts = showingRemote && sync?.remoteAlerts?.length ? sync.remoteAlerts : alerts
+  // Regla del Monitor:
+  // - En el Servidor: muestra únicamente su propio panel normal de Servidor.
+  // - En el Cliente: las tarjetas principales SIEMPRE muestran los datos del Servidor remoto,
+  //   y se muestra una barra compacta mínima con los datos de Mi Equipo (Cliente).
+  const isClient = config.role === 'client'
+  const serverOnline = isClient ? !!sync?.connected && !!sync?.remoteMetrics : true
+  const activeMetrics = isClient ? (sync?.remoteMetrics || null) : metrics
+  const activeAlerts = isClient ? (sync?.remoteAlerts || []) : alerts
 
   const runAction = async (url: string, body?: any, okText?: string) => {
     setBusy(true)
@@ -136,21 +138,33 @@ export const DashboardMonitor: React.FC<Props> = ({
       {/* Banner superior */}
       <div className="flex flex-wrap items-center justify-between gap-4 glass-panel rounded-3xl p-5">
         <div>
-          <div className="text-[11px] uppercase tracking-wider text-[#0066FF] font-bold">
-            {showingRemote
-              ? 'Monitoreando Servidor Remoto en Tiempo Real'
-              : config.role === 'server'
-              ? 'Equipo Servidor Principal (Tiempo Real)'
-              : 'Este Equipo — Modo Cliente (Tiempo Real)'}
-          </div>
-          <div className="text-sm text-slate-600 mt-1 flex flex-wrap items-center gap-3">
+          <div className="text-[11px] uppercase tracking-wider text-[#0066FF] dark:text-blue-400 font-bold flex items-center gap-2">
             <span>
-              Equipo: <strong className="text-slate-900">{showingRemote ? config.remoteUrl : config.deviceName}</strong>
+              {isClient ? 'Estado del Equipo Servidor (En Vivo)' : 'Panel del Equipo Servidor (En Vivo)'}
             </span>
-            {tailscale?.selfIp && (
+            {isClient && (
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] ${
+                  serverOnline
+                    ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
+                }`}
+              >
+                {serverOnline ? 'En línea' : 'Sin conexión'}
+              </span>
+            )}
+          </div>
+          <div className="text-sm text-slate-600 dark:text-slate-300 mt-1 flex flex-wrap items-center gap-3">
+            <span>
+              Servidor:{' '}
+              <strong className="text-slate-900 dark:text-white">
+                {isClient ? config.remoteUrl || 'No configurado' : config.deviceName}
+              </strong>
+            </span>
+            {!isClient && tailscale?.selfIp && (
               <span>
                 Tailscale IP:{' '}
-                <code className="bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200 text-slate-800 font-semibold text-xs">
+                <code className="bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-semibold text-xs">
                   {tailscale.selfIp}
                 </code>
               </span>
@@ -160,33 +174,7 @@ export const DashboardMonitor: React.FC<Props> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {config.role === 'client' && (
-            <div className="flex items-center gap-1 bg-slate-200/70 p-1 rounded-full border border-slate-300/60">
-              <button
-                onClick={() => setMonitorTarget('remote')}
-                disabled={!canViewRemote}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
-                  showingRemote
-                    ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900 disabled:opacity-40'
-                }`}
-              >
-                Servidor Remoto
-              </button>
-              <button
-                onClick={() => setMonitorTarget('local')}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
-                  !showingRemote
-                    ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Este Equipo (Cliente)
-              </button>
-            </div>
-          )}
-
-          {config.role === 'client' && (
+          {isClient && (
             <button
               onClick={() => runAction('/api/sync/now', undefined, 'Sincronización iniciada')}
               disabled={busy}
@@ -198,6 +186,24 @@ export const DashboardMonitor: React.FC<Props> = ({
           )}
         </div>
       </div>
+
+      {/* Franja mínima de Mi Equipo (solo visible en Cliente) */}
+      {isClient && metrics && (
+        <div className="px-5 py-2.5 rounded-2xl glass-panel flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+          <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
+            <span className="w-2 h-2 rounded-full bg-[#0066FF]" />
+            Mi Equipo ({config.deviceName})
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            <span>CPU: <strong className="text-slate-900 dark:text-white">{metrics.cpuPercent}%</strong></span>
+            <span>RAM: <strong className="text-slate-900 dark:text-white">{metrics.memUsedGb}/{metrics.memTotalGb} GB</strong></span>
+            <span>Disco libre: <strong className="text-slate-900 dark:text-white">{metrics.diskFreeGb} GB</strong></span>
+            {tailscale?.selfIp && (
+              <span>IP: <code className="font-mono text-slate-800 dark:text-slate-200">{tailscale.selfIp}</code></span>
+            )}
+          </div>
+        </div>
+      )}
 
       {actionMsg && (
         <div
