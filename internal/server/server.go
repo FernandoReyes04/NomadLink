@@ -190,6 +190,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/files/download", s.requireAuth(s.handleFilesDownload))
 	s.mux.HandleFunc("/api/files/text", s.requireAuth(s.handleFilesText))
 	s.mux.HandleFunc("/api/files/mkdir", s.requireAuth(s.handleFilesMkdir))
+	s.mux.HandleFunc("/api/files/create", s.requireAuth(s.handleFilesCreate))
 	s.mux.HandleFunc("/api/files/rename", s.requireAuth(s.handleFilesRename))
 	s.mux.HandleFunc("/api/files/delete", s.requireAuth(s.handleFilesDelete))
 	s.mux.HandleFunc("/api/files/open", s.requireAuth(s.handleFilesOpen))
@@ -792,6 +793,29 @@ func (s *Server) handleFilesMkdir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.notifyLocalChange(cleanRel, "mkdir")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": cleanRel})
+}
+
+func (s *Server) handleFilesCreate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método no permitido"})
+		return
+	}
+	var req struct {
+		Dir  string `json:"dir"`
+		Name string `json:"name"`
+		Kind string `json:"kind"` // xlsx | docx | pptx | txt | csv | md | zip | custom
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
+		return
+	}
+	cleanRel, err := files.CreateTemplateFile(s.cfgMgr.Get().SharedDir, req.Dir, req.Name, req.Kind)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.notifyLocalChange(cleanRel, "create")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": cleanRel})
 }
 

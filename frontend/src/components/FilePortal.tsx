@@ -1,20 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  ChevronDown,
   ChevronRight,
   Download,
   Edit3,
   ExternalLink,
   Eye,
   File,
+  FileArchive,
   FileSpreadsheet,
   FileText,
   Folder,
-  FolderOpen,
   FolderPlus,
   Home,
   Image as ImageIcon,
   Plus,
-  RefreshCw,
+  Presentation,
   Save,
   Search,
   Trash2,
@@ -32,10 +33,10 @@ interface Props {
 export const FilePortal: React.FC<Props> = ({ lastFileEvent, sharedDir }) => {
   const [cwd, setCwd] = useState('')
   const [entries, setEntries] = useState<FileEntry[]>([])
-  const [loading, setLoading] = useState(false)
   const [searchQ, setSearchQ] = useState('')
   const [isSearching, setIsSearching] = useState(false)
   const [dragActive, setDragActive] = useState(false)
+  const [newMenuOpen, setNewMenuOpen] = useState(false)
 
   const [uploadState, setUploadState] = useState<{ active: boolean; pct: number; loaded: number; total: number } | null>(null)
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null)
@@ -46,8 +47,19 @@ export const FilePortal: React.FC<Props> = ({ lastFileEvent, sharedDir }) => {
   const [preview, setPreview] = useState<{ path: string; name: string; ext: string } | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const newMenuRef = useRef<HTMLDivElement>(null)
   const isLocalApp =
     window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost'
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (newMenuRef.current && !newMenuRef.current.contains(e.target as Node)) {
+        setNewMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDocClick)
+    return () => document.removeEventListener('mousedown', onDocClick)
+  }, [])
 
   const showToast = (type: 'ok' | 'err', msg: string) => {
     setToast({ type, msg })
@@ -66,27 +78,13 @@ export const FilePortal: React.FC<Props> = ({ lastFileEvent, sharedDir }) => {
     }
   }
 
-  const revealInExplorer = async () => {
-    try {
-      await apiFetch('/api/files/reveal', {
-        method: 'POST',
-        body: JSON.stringify({ path: cwd }),
-      })
-    } catch (err: any) {
-      showToast('err', err.message)
-    }
-  }
-
   const loadDir = useCallback(async (path: string) => {
-    setLoading(true)
     try {
       const res = await apiFetch<{ entries: FileEntry[] }>(`/api/files/list?path=${encodeURIComponent(path)}`)
       setEntries(res.entries || [])
       setIsSearching(false)
     } catch (e: any) {
       showToast('err', e.message)
-    } finally {
-      setLoading(false)
     }
   }, [])
 
@@ -100,15 +98,12 @@ export const FilePortal: React.FC<Props> = ({ lastFileEvent, sharedDir }) => {
       loadDir(cwd)
       return
     }
-    setLoading(true)
     try {
       const res = await apiFetch<{ entries: FileEntry[] }>(`/api/files/search?q=${encodeURIComponent(searchQ)}`)
       setEntries(res.entries || [])
       setIsSearching(true)
     } catch (err: any) {
       showToast('err', err.message)
-    } finally {
-      setLoading(false)
     }
   }
 
@@ -129,26 +124,33 @@ export const FilePortal: React.FC<Props> = ({ lastFileEvent, sharedDir }) => {
   }
 
   const handleMkdir = async () => {
+    setNewMenuOpen(false)
     const name = window.prompt('Nombre de la nueva carpeta:')
     if (!name?.trim()) return
     const target = cwd ? `${cwd}/${name.trim()}` : name.trim()
     try {
       await apiFetch('/api/files/mkdir', { method: 'POST', body: JSON.stringify({ path: target }) })
-      showToast('ok', 'Carpeta creada')
+      showToast('ok', 'Carpeta creada y sincronizada')
       loadDir(cwd)
     } catch (err: any) {
       showToast('err', err.message)
     }
   }
 
-  const handleNewTextFile = async () => {
-    const name = window.prompt('Nombre del archivo de texto (ej. notas.txt):')
+  const handleCreateTemplate = async (kind: string, label: string, defaultName: string) => {
+    setNewMenuOpen(false)
+    const name = window.prompt(`Nombre para ${label}:`, defaultName)
     if (!name?.trim()) return
-    const target = cwd ? `${cwd}/${name.trim()}` : name.trim()
     try {
-      await apiFetch('/api/files/text', { method: 'POST', body: JSON.stringify({ path: target, content: '' }) })
-      setEditing({ path: target, name: name.trim(), content: '', saving: false })
-      loadDir(cwd)
+      const res = await apiFetch<{ path: string }>('/api/files/create', {
+        method: 'POST',
+        body: JSON.stringify({ dir: cwd, name: name.trim(), kind }),
+      })
+      showToast('ok', `Creado "${res.path}"`)
+      await loadDir(cwd)
+      if (isLocalApp && kind !== 'zip') {
+        await apiFetch('/api/files/open', { method: 'POST', body: JSON.stringify({ path: res.path }) })
+      }
     } catch (err: any) {
       showToast('err', err.message)
     }
@@ -249,37 +251,90 @@ export const FilePortal: React.FC<Props> = ({ lastFileEvent, sharedDir }) => {
             onChange={(e) => e.target.files && handleUpload(e.target.files)}
           />
 
-          <button
-            onClick={handleMkdir}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm transition"
-          >
-            <FolderPlus className="w-4 h-4 text-amber-400" /> Carpeta
-          </button>
-
-          <button
-            onClick={handleNewTextFile}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm transition"
-          >
-            <Plus className="w-4 h-4 text-emerald-400" /> Nuevo Texto
-          </button>
-
-          {isLocalApp && (
+          {/* Menú desplegable "Nuevo" al estilo Windows 11 */}
+          <div className="relative" ref={newMenuRef}>
             <button
-              onClick={revealInExplorer}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm transition"
-              title="Abrir esta carpeta en el Explorador de Windows"
+              type="button"
+              onClick={() => setNewMenuOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-sm font-semibold transition"
             >
-              <FolderOpen className="w-4 h-4 text-sky-400" /> Explorador
+              <Plus className="w-4 h-4 text-emerald-400" />
+              Nuevo
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
             </button>
-          )}
 
-          <button
-            onClick={() => loadDir(cwd)}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
-            title="Actualizar"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+            {newMenuOpen && (
+              <div className="absolute left-0 mt-2 w-72 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl py-1.5 z-40">
+                <button
+                  type="button"
+                  onClick={handleMkdir}
+                  className="w-full px-3.5 py-2 text-left text-sm text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <FolderPlus className="w-4 h-4 text-amber-400 shrink-0" />
+                  Carpeta
+                </button>
+                <div className="my-1 border-t border-slate-800" />
+                <button
+                  type="button"
+                  onClick={() => handleCreateTemplate('xlsx', 'Hoja de cálculo de Excel', 'Nueva hoja de cálculo')}
+                  className="w-full px-3.5 py-2 text-left text-sm text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-400 shrink-0" />
+                  Hoja de cálculo de Microsoft Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCreateTemplate('docx', 'Documento de Word', 'Nuevo documento')}
+                  className="w-full px-3.5 py-2 text-left text-sm text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <FileText className="w-4 h-4 text-blue-400 shrink-0" />
+                  Documento de Microsoft Word
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCreateTemplate('pptx', 'Presentación de PowerPoint', 'Nueva presentación')}
+                  className="w-full px-3.5 py-2 text-left text-sm text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <Presentation className="w-4 h-4 text-orange-400 shrink-0" />
+                  Presentación de Microsoft PowerPoint
+                </button>
+                <div className="my-1 border-t border-slate-800" />
+                <button
+                  type="button"
+                  onClick={() => handleCreateTemplate('txt', 'Documento de texto', 'Nuevo documento de texto')}
+                  className="w-full px-3.5 py-2 text-left text-sm text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <FileText className="w-4 h-4 text-slate-300 shrink-0" />
+                  Documento de texto (.txt)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCreateTemplate('csv', 'Archivo CSV', 'datos')}
+                  className="w-full px-3.5 py-2 text-left text-sm text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-teal-400 shrink-0" />
+                  Tabla CSV (.csv)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCreateTemplate('zip', 'Archivo comprimido ZIP', 'Nuevo archivo')}
+                  className="w-full px-3.5 py-2 text-left text-sm text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <FileArchive className="w-4 h-4 text-amber-300 shrink-0" />
+                  Archivo comprimido ZIP (.zip)
+                </button>
+                <div className="my-1 border-t border-slate-800" />
+                <button
+                  type="button"
+                  onClick={() => handleCreateTemplate('custom', 'Archivo personalizado', 'archivo.txt')}
+                  className="w-full px-3.5 py-2 text-left text-sm text-slate-300 hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <File className="w-4 h-4 text-indigo-400 shrink-0" />
+                  Otro archivo (extensión libre)...
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         <form onSubmit={handleSearch} className="flex items-center gap-2 flex-1 sm:flex-initial">
