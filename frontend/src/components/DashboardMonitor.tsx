@@ -41,11 +41,13 @@ export const DashboardMonitor: React.FC<Props> = ({
 }) => {
   const [actionMsg, setActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [monitorTarget, setMonitorTarget] = useState<'remote' | 'local'>('remote')
 
-  // En modo Torre, si la laptop está conectada, mostramos las métricas de la Laptop remota
-  const showingRemote = config.role === 'tower' && sync?.remoteMetrics
+  // En modo Cliente, el usuario puede alternar entre monitorear el Servidor remoto o Este Equipo (Cliente)
+  const canViewRemote = config.role === 'client' && !!sync?.remoteMetrics
+  const showingRemote = canViewRemote && monitorTarget === 'remote'
   const activeMetrics = showingRemote ? sync!.remoteMetrics! : metrics
-  const activeAlerts = config.role === 'tower' && sync?.remoteAlerts?.length ? sync.remoteAlerts : alerts
+  const activeAlerts = showingRemote && sync?.remoteAlerts?.length ? sync.remoteAlerts : alerts
 
   const runAction = async (url: string, body?: any, okText?: string) => {
     setBusy(true)
@@ -72,26 +74,50 @@ export const DashboardMonitor: React.FC<Props> = ({
         <div>
           <div className="text-xs uppercase tracking-wider text-indigo-400 font-semibold">
             {showingRemote
-              ? 'Monitoreando Laptop Remota en Tiempo Real'
-              : config.role === 'laptop'
-              ? 'Laptop Servidor Principal (Tiempo Real)'
-              : 'Torre Cliente (Laptop desconectada — mostrando estado local)'}
+              ? 'Monitoreando Servidor Remoto en Tiempo Real'
+              : config.role === 'server'
+              ? 'Equipo Servidor Principal (Tiempo Real)'
+              : 'Este Equipo — Modo Cliente (Tiempo Real)'}
           </div>
           <div className="text-sm text-slate-400 mt-0.5 flex flex-wrap items-center gap-3">
             <span>
-              Equipo: <strong className="text-slate-200">{config.deviceName}</strong>
+              Equipo: <strong className="text-slate-200">{showingRemote ? config.remoteUrl : config.deviceName}</strong>
             </span>
             {tailscale?.selfIp && (
               <span>
                 Tailscale IP: <code className="bg-slate-800 px-1.5 py-0.5 rounded text-emerald-300">{tailscale.selfIp}</code>
               </span>
             )}
-            {activeMetrics && <span>Encendida hace: {formatUptime(activeMetrics.uptimeSec)}</span>}
+            {activeMetrics && <span>Encendido hace: {formatUptime(activeMetrics.uptimeSec)}</span>}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {config.role === 'tower' && (
+        <div className="flex flex-wrap items-center gap-2">
+          {config.role === 'client' && (
+            <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+              <button
+                onClick={() => setMonitorTarget('remote')}
+                disabled={!canViewRemote}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                  showingRemote
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-white disabled:opacity-40'
+                }`}
+              >
+                Servidor Remoto
+              </button>
+              <button
+                onClick={() => setMonitorTarget('local')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                  !showingRemote ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Este Equipo (Cliente)
+              </button>
+            </div>
+          )}
+
+          {config.role === 'client' && (
             <button
               onClick={() => runAction('/api/sync/now', undefined, 'Sincronización iniciada')}
               disabled={busy}
@@ -192,13 +218,13 @@ export const DashboardMonitor: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Panel de Unidad de Red Z:\ y Respaldo Híbrido (Modo Torre) o Enlace (Modo Laptop) */}
+      {/* Panel de Unidad de Red Z:\ y Respaldo Híbrido (Modo Cliente) o Enlace (Modo Servidor) */}
       <div className="grid lg:grid-cols-2 gap-6">
-        {config.role === 'tower' ? (
+        {config.role === 'client' ? (
           <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-4">
             <h3 className="text-sm font-semibold text-white flex items-center gap-2">
               <Activity className="w-4 h-4 text-emerald-400" />
-              Unidad de Red ({config.driveLetter}) y Respaldo Híbrido
+              Unidad de Red ({config.driveLetter}) y Sincronización
             </h3>
 
             <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5 text-xs">
@@ -258,12 +284,12 @@ export const DashboardMonitor: React.FC<Props> = ({
           <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-4">
             <h3 className="text-sm font-semibold text-white flex items-center gap-2">
               <Shield className="w-4 h-4 text-indigo-400" />
-              Datos de Enlace y Controles de Laptop
+              Datos de Enlace y Controles del Servidor
             </h3>
 
             <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2 text-xs">
               <div>
-                <span className="text-slate-400">URL para conectar la Torre / Celular:</span>
+                <span className="text-slate-400">URL para enlazar un Cliente / Celular:</span>
                 <div className="font-mono text-emerald-300 mt-0.5 select-all">
                   {tailscale?.selfIp ? `http://${tailscale.selfIp}:${config.port}` : `http://127.0.0.1:${config.port}`}
                 </div>
@@ -309,7 +335,7 @@ export const DashboardMonitor: React.FC<Props> = ({
 
               <button
                 onClick={() => {
-                  if (window.confirm('¿Suspender la laptop ahora? Perderás acceso remoto hasta que vuelva a encenderse.')) {
+                  if (window.confirm('¿Suspender este equipo servidor ahora? Perderás acceso remoto hasta que vuelva a encenderse.')) {
                     runAction('/api/system/suspend')
                   }
                 }}

@@ -1,6 +1,6 @@
 export interface PublicConfig {
   configured: boolean
-  role: 'laptop' | 'tower'
+  role: 'server' | 'client'
   deviceName: string
   port: number
   username: string

@@ -4,9 +4,9 @@ import {
   ExternalLink,
   FolderOpen,
   HardDrive,
-  Laptop,
   Monitor,
   RefreshCw,
+  Server,
   ShieldCheck,
   Wifi,
   AlertTriangle,
@@ -24,7 +24,9 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
   const [ts, setTs] = useState<TailscaleStatus | null>(null)
   const [checkingTs, setCheckingTs] = useState(false)
 
-  const [role, setRole] = useState<'laptop' | 'tower'>(initialConfig.role || 'laptop')
+  const [role, setRole] = useState<'server' | 'client'>(
+    initialConfig.role === 'client' ? 'client' : 'server'
+  )
   const [deviceName, setDeviceName] = useState(initialConfig.deviceName || '')
   const [username, setUsername] = useState(initialConfig.username || '')
   const [password, setPassword] = useState('')
@@ -85,8 +87,8 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
       setError('Crea una contraseña de acceso para proteger tus archivos.')
       return
     }
-    if (role === 'tower' && !remoteUrl.trim()) {
-      setError('Indica la dirección Tailscale de la laptop (ej. http://100.x.y.z:8443).')
+    if (role === 'client' && !remoteUrl.trim()) {
+      setError('Indica la dirección Tailscale del servidor (ej. http://100.x.y.z:8443).')
       return
     }
     setSaving(true)
@@ -104,7 +106,7 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
           remotePassword: remotePassword || password,
           driveLetter,
           syncEnabled,
-          applyHybridPower: role === 'laptop' && applyHybridPower,
+          applyHybridPower: role === 'server' && applyHybridPower,
           enableAutoStart,
         }),
       })
@@ -160,7 +162,7 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
                 <div>
                   <h2 className="text-lg font-semibold text-white">Paso 1: Red Privada Global (Tailscale)</h2>
                   <p className="text-sm text-slate-400 mt-0.5">
-                    Tailscale conecta tu laptop y tu torre desde cualquier red del mundo de forma cifrada, sin abrir puertos.
+                    Tailscale conecta tu Servidor y tus Clientes desde cualquier red del mundo de forma cifrada, sin abrir puertos.
                     Solo inicia sesión con el <strong>mismo correo</strong> (Gmail, Outlook, etc.) en ambos equipos.
                   </p>
                 </div>
@@ -200,7 +202,7 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
                     </div>
                     <ol className="list-decimal list-inside text-xs text-amber-100/80 space-y-1">
                       <li>Descarga e instala Tailscale para Windows.</li>
-                      <li>Inicia sesión con el mismo correo en tu laptop y en tu torre.</li>
+                      <li>Inicia sesión con el mismo correo en tu equipo Servidor y en tu equipo Cliente.</li>
                       <li>Pulsa <strong>Verificar de nuevo</strong> aquí arriba.</li>
                     </ol>
                     <a
@@ -230,42 +232,42 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
           {step === 2 && (
             <div className="space-y-5">
               <div>
-                <h2 className="text-lg font-semibold text-white">Paso 2: ¿Qué equipo es este?</h2>
+                <h2 className="text-lg font-semibold text-white">Paso 2: ¿Cómo funcionará este equipo?</h2>
                 <p className="text-sm text-slate-400 mt-0.5">
-                  El mismo programa funciona en ambos equipos, solo elige el rol de esta computadora.
+                  El mismo programa funciona en ambos equipos: elige si este equipo será el Servidor o el Cliente.
                 </p>
               </div>
 
               <div className="grid sm:grid-cols-2 gap-4">
                 <button
                   type="button"
-                  onClick={() => setRole('laptop')}
+                  onClick={() => setRole('server')}
                   className={`p-5 rounded-2xl border text-left transition ${
-                    role === 'laptop'
+                    role === 'server'
                       ? 'bg-indigo-500/15 border-indigo-500 ring-2 ring-indigo-500/30'
                       : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
                   }`}
                 >
-                  <Laptop className="w-8 h-8 text-indigo-400 mb-3" />
-                  <div className="font-semibold text-white">Laptop (Servidor Principal)</div>
+                  <Server className="w-8 h-8 text-indigo-400 mb-3" />
+                  <div className="font-semibold text-white">Servidor (Principal)</div>
                   <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                    Guarda tus documentos principales (480 GB), activa el portal web, WebDAV, alertas de batería y modo híbrido con tapa cerrada.
+                    Aloja los documentos principales, activa el portal, WebDAV, alertas de energía y modo híbrido con tapa cerrada.
                   </p>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setRole('tower')}
+                  onClick={() => setRole('client')}
                   className={`p-5 rounded-2xl border text-left transition ${
-                    role === 'tower'
+                    role === 'client'
                       ? 'bg-emerald-500/15 border-emerald-500 ring-2 ring-emerald-500/30'
                       : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
                   }`}
                 >
                   <Monitor className="w-8 h-8 text-emerald-400 mb-3" />
-                  <div className="font-semibold text-white">Torre / PC (Cliente + Respaldo)</div>
+                  <div className="font-semibold text-white">Cliente (Acceso + Respaldo)</div>
                   <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                    Se enlaza a la laptop, monta la unidad de red Z:\ para abrir Excel/PDF y sincroniza una copia de respaldo automática.
+                    Se enlaza al Servidor, monta la unidad de red Z:\ y sincroniza una copia bidireccional instantánea en este equipo.
                   </p>
                 </button>
               </div>
@@ -293,7 +295,7 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-indigo-400" />
                 <h2 className="text-lg font-semibold text-white">
-                  Paso 3: Configurar {role === 'laptop' ? 'Laptop Servidor' : 'Torre Cliente y Respaldo'}
+                  Paso 3: Configurar {role === 'server' ? 'Equipo Servidor' : 'Equipo Cliente'}
                 </h2>
               </div>
 
@@ -303,19 +305,19 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
                   <input
                     value={deviceName}
                     onChange={(e) => setDeviceName(e.target.value)}
-                    placeholder={role === 'laptop' ? 'Laptop-Ivan' : 'Torre-Ivan'}
+                    placeholder={role === 'server' ? 'Mi-Servidor' : 'Mi-Cliente'}
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
                   />
                 </div>
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">
-                    {role === 'laptop' ? 'Carpeta de documentos a compartir' : 'Carpeta local de respaldo en Torre'}
+                    {role === 'server' ? 'Carpeta de documentos a compartir' : 'Carpeta local sincronizada en este Cliente'}
                   </label>
                   <div className="flex gap-2">
                     <input
                       value={sharedDir}
                       onChange={(e) => setSharedDir(e.target.value)}
-                      placeholder={role === 'laptop' ? 'Selecciona una carpeta...' : 'Selecciona carpeta de respaldo...'}
+                      placeholder={role === 'server' ? 'Selecciona una carpeta...' : 'Selecciona carpeta local...'}
                       className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
                     />
                     <button
@@ -353,15 +355,15 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
                 </div>
               </div>
 
-              {role === 'tower' && (
+              {role === 'client' && (
                 <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
                   <div className="text-xs font-semibold text-emerald-400 uppercase tracking-wider">
-                    Enlace con la Laptop (Tailscale)
+                    Enlace con el Servidor (Tailscale)
                   </div>
 
                   {ts?.peers && ts.peers.length > 0 && (
                     <div>
-                      <div className="text-xs text-slate-400 mb-1.5">Equipos detectados en tu red Tailscale (haz clic para elegir):</div>
+                      <div className="text-xs text-slate-400 mb-1.5">Equipos detectados en tu red Tailscale (haz clic para elegir el Servidor):</div>
                       <div className="flex flex-wrap gap-2">
                         {ts.peers.map((p) => (
                           <button
@@ -380,7 +382,7 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
 
                   <div className="grid sm:grid-cols-3 gap-3">
                     <div className="sm:col-span-2">
-                      <label className="block text-xs text-slate-400 mb-1">URL de la Laptop</label>
+                      <label className="block text-xs text-slate-400 mb-1">URL del Servidor</label>
                       <input
                         value={remoteUrl}
                         onChange={(e) => setRemoteUrl(e.target.value)}
@@ -401,21 +403,21 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
 
                   <div className="grid sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs text-slate-400 mb-1">Usuario en la Laptop</label>
+                      <label className="block text-xs text-slate-400 mb-1">Usuario del Servidor</label>
                       <input
                         value={remoteUser}
                         onChange={(e) => setRemoteUser(e.target.value)}
-                        placeholder="Usuario configurado en la laptop"
+                        placeholder="Usuario configurado en el servidor"
                         className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs text-slate-400 mb-1">Contraseña de la Laptop</label>
+                      <label className="block text-xs text-slate-400 mb-1">Contraseña del Servidor</label>
                       <input
                         type="password"
                         value={remotePassword}
                         onChange={(e) => setRemotePassword(e.target.value)}
-                        placeholder="La misma que pusiste en la laptop"
+                        placeholder="La misma que pusiste en el servidor"
                         className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
                       />
                     </div>
@@ -428,13 +430,13 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
                       onChange={(e) => setSyncEnabled(e.target.checked)}
                       className="rounded border-slate-700 bg-slate-900 text-emerald-500"
                     />
-                    Activar respaldo híbrido instantáneo en esta torre
+                    Activar sincronización y respaldo bidireccional instantáneo en este Cliente
                   </label>
                 </div>
               )}
 
               <div className="space-y-2 pt-1">
-                {role === 'laptop' && (
+                {role === 'server' && (
                   <label className="flex items-start gap-2.5 p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/20 cursor-pointer">
                     <input
                       type="checkbox"
@@ -443,7 +445,7 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
                       className="mt-0.5 rounded border-slate-700 text-indigo-500"
                     />
                     <span className="text-xs text-slate-200">
-                      <strong>Activar Modo Híbrido de Energía en Windows 11:</strong> Al cerrar la tapa con cargador se mantiene encendida 24/7; con batería suspende automáticamente para no calentarse en la mochila.
+                      <strong>Activar Modo Híbrido de Energía en Windows 11:</strong> Al cerrar la tapa con cargador se mantiene encendido 24/7; con batería suspende automáticamente para evitar sobrecalentamiento.
                     </span>
                   </label>
                 )}

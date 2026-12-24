@@ -179,7 +179,7 @@ func (e *Engine) watchLoop() {
 				if e.onFileChanged != nil {
 					e.onFileChanged(lastChanged)
 				}
-				if e.cfgMgr.Get().Role == "tower" {
+				if e.cfgMgr.Get().Role == "client" {
 					e.TriggerSyncNow()
 				}
 			})
@@ -208,7 +208,7 @@ func addRecursiveWatches(w *fsnotify.Watcher, root string) error {
 func (e *Engine) towerWSLoop() {
 	for {
 		cfg := e.cfgMgr.Get()
-		if !cfg.Configured || cfg.Role != "tower" || cfg.RemoteURL == "" {
+		if !cfg.Configured || cfg.Role != "client" || cfg.RemoteURL == "" {
 			time.Sleep(2 * time.Second)
 			continue
 		}
@@ -227,24 +227,24 @@ func (e *Engine) towerWSLoop() {
 		conn, _, err := dialer.Dial(wsURL, headers)
 		if err != nil {
 			e.updateStatus(func(s *Status) {
-				s.Role = "tower"
+				s.Role = "client"
 				s.Enabled = cfg.SyncEnabled
 				s.Connected = false
 				s.State = "offline"
 				s.RemoteURL = cfg.RemoteURL
-				s.LastMessage = "Laptop sin conexión o suspendida. Reintentando..."
+				s.LastMessage = "Servidor sin conexión o suspendido. Reintentando..."
 			})
 			time.Sleep(4 * time.Second)
 			continue
 		}
 
 		e.updateStatus(func(s *Status) {
-			s.Role = "tower"
+			s.Role = "client"
 			s.Enabled = cfg.SyncEnabled
 			s.Connected = true
 			s.State = "idle"
 			s.RemoteURL = cfg.RemoteURL
-			s.LastMessage = "Conectado en tiempo real con la laptop"
+			s.LastMessage = "Conectado en tiempo real con el servidor"
 		})
 		e.TriggerSyncNow()
 
@@ -311,7 +311,7 @@ func (e *Engine) towerSyncLoop() {
 		}
 
 		cfg = e.cfgMgr.Get()
-		if !cfg.Configured || cfg.Role != "tower" || !cfg.SyncEnabled || cfg.RemoteURL == "" {
+		if !cfg.Configured || cfg.Role != "client" || !cfg.SyncEnabled || cfg.RemoteURL == "" {
 			continue
 		}
 		e.runHybridSync(cfg)
@@ -339,11 +339,11 @@ func itemChanged(a, b files.ManifestItem) bool {
 // propagando creaciones, modificaciones y ELIMINACIONES en ambos sentidos de forma inmediata.
 func (e *Engine) runHybridSync(cfg config.Config) {
 	e.updateStatus(func(s *Status) {
-		s.Role = "tower"
+		s.Role = "client"
 		s.Enabled = true
 		s.State = "syncing"
 		s.RemoteURL = cfg.RemoteURL
-		s.LastMessage = "Sincronizando con la laptop..."
+		s.LastMessage = "Sincronizando con el servidor..."
 	})
 
 	client := &http.Client{Timeout: 0}
@@ -362,7 +362,7 @@ func (e *Engine) runHybridSync(cfg config.Config) {
 		e.updateStatus(func(s *Status) {
 			s.Connected = false
 			s.State = "offline"
-			s.LastMessage = "Laptop desconectada (usando respaldo local en torre)"
+			s.LastMessage = "Servidor desconectado (usando copia local en este cliente)"
 		})
 		return
 	}

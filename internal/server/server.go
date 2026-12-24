@@ -150,7 +150,7 @@ func (s *Server) notifyLocalChange(path, action string) {
 		Type: "file_changed",
 		Data: map[string]any{"path": path, "action": action, "timestamp": time.Now().UnixMilli()},
 	})
-	if s.cfgMgr.Get().Role == "tower" {
+	if s.cfgMgr.Get().Role == "client" {
 		s.syncEng.TriggerSyncNow()
 	}
 }
@@ -393,9 +393,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Role != "laptop" && req.Role != "tower" {
-		req.Role = "laptop"
-	}
+	req.Role = config.NormalizeRole(req.Role)
 	req.Username = strings.TrimSpace(req.Username)
 	if req.Username == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Debes escribir un usuario de acceso"})
@@ -467,8 +465,12 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 
 	updated := s.cfgMgr.Get()
 	token := auth.CreateToken(updated.AuthSecret, updated.Username, 7*24*time.Hour)
-	s.monitor.PushCustomAlert("info", "Configuración guardada", fmt.Sprintf("NomadLink configurado en modo %s.", updated.Role))
-	if updated.Role == "tower" {
+	roleLabel := "Servidor"
+	if updated.Role == "client" {
+		roleLabel = "Cliente"
+	}
+	s.monitor.PushCustomAlert("info", "Configuración guardada", fmt.Sprintf("NomadLink configurado en modo %s.", roleLabel))
+	if updated.Role == "client" {
 		s.syncEng.TriggerSyncNow()
 	}
 
@@ -627,7 +629,7 @@ func (s *Server) handleSuspend(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMountDrive(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfgMgr.Get()
 	if cfg.RemoteURL == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Configura primero la dirección de la laptop"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Configura primero la dirección del servidor"})
 		return
 	}
 	msg, err := dav.MountDrive(cfg.DriveLetter, cfg.RemoteURL, cfg.RemoteUser, cfg.RemotePassword)

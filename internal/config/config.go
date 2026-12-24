@@ -11,7 +11,7 @@ import (
 
 type Config struct {
 	Configured      bool   `json:"configured"`
-	Role            string `json:"role"` // "laptop" | "tower"
+	Role            string `json:"role"` // "server" | "client"
 	DeviceName      string `json:"deviceName"`
 	Port            int    `json:"port"`
 	Username        string `json:"username"`
@@ -65,12 +65,21 @@ func DefaultPath() string {
 	return filepath.Join(appData, "NomadLink", "config.json")
 }
 
+func NormalizeRole(role string) string {
+	switch role {
+	case "tower", "client":
+		return "client"
+	default:
+		return "server"
+	}
+}
+
 func DefaultSharedDir(role string) string {
 	home, _ := os.UserHomeDir()
 	if home == "" {
 		home = `C:\`
 	}
-	if role == "tower" {
+	if NormalizeRole(role) == "client" {
 		return filepath.Join(home, "NomadLink", "Respaldo")
 	}
 	return filepath.Join(home, "NomadLink", "Archivos")
@@ -95,12 +104,12 @@ func Load(path string) (*Manager, error) {
 		path: path,
 		cfg: Config{
 			Configured:      false,
-			Role:            "laptop",
+			Role:            "server",
 			DeviceName:      host,
 			Port:            8443,
 			Username:        "",
 			AuthSecret:      randomHex(32),
-			SharedDir:       DefaultSharedDir("laptop"),
+			SharedDir:       DefaultSharedDir("server"),
 			DriveLetter:     "Z:",
 			SyncEnabled:     true,
 			SyncIntervalSec: 30,
@@ -112,6 +121,7 @@ func Load(path string) (*Manager, error) {
 	data, err := os.ReadFile(path)
 	if err == nil {
 		_ = json.Unmarshal(data, &m.cfg)
+		m.cfg.Role = NormalizeRole(m.cfg.Role)
 		if m.cfg.AuthSecret == "" {
 			m.cfg.AuthSecret = randomHex(32)
 		}

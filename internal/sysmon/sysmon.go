@@ -167,7 +167,7 @@ func (m *Monitor) Collect(sharedDir string, alertBatPct, alertDiskPct int) (Metr
 	if metrics.Battery.HasBattery {
 		if m.lastACState != nil && *m.lastACState && !metrics.Battery.ACPlugged {
 			a := m.pushAlertLocked("ac_unplugged", "warning", "Cargador desconectado",
-				fmt.Sprintf("La laptop pasó a batería (%d%%). Si la llevas en mochila, asegúrate de que suspenda.", metrics.Battery.Percent),
+				fmt.Sprintf("El equipo pasó a batería (%d%%). Si lo llevas en mochila, asegúrate de que suspenda.", metrics.Battery.Percent),
 				1*time.Minute)
 			if a != nil {
 				newAlerts = append(newAlerts, *a)

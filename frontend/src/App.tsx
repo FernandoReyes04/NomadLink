@@ -192,7 +192,7 @@ export default function App() {
               <div className="font-bold text-white text-sm leading-tight">NomadLink</div>
               <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
                 <span className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                {config.role === 'laptop' ? 'Modo Laptop Servidor' : 'Modo Torre + Respaldo'}
+                {config.role === 'server' ? 'Modo Servidor' : 'Modo Cliente + Respaldo'}
               </div>
             </div>
           </div>
