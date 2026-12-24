@@ -169,6 +169,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/login", s.handleLogin)
 	s.mux.HandleFunc("/api/system/browse-dirs", s.handleBrowseDirs)
 	s.mux.HandleFunc("/api/system/pick-folder", s.handlePickFolder)
+	s.mux.HandleFunc("/api/system/quick-folders", s.handleQuickFolders)
 
 	// Endpoints autenticados
 	s.mux.HandleFunc("/api/config", s.requireAuth(s.handleConfig))
@@ -278,6 +279,41 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
 	})
 }
 
+// handleQuickFolders devuelve accesos rápidos del equipo (Desktop, Documentos, Descargas, Usuario completo, Discos).
+func (s *Server) handleQuickFolders(w http.ResponseWriter, r *http.Request) {
+	cur := s.cfgMgr.Get()
+	if cur.Configured && !auth.VerifyRequest(cur, r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "No autorizado"})
+		return
+	}
+	home, _ := os.UserHomeDir()
+	items := make([]config.SharedFolder, 0, 8)
+	if home != "" {
+		candidates := []config.SharedFolder{
+			{Name: "Escritorio", Path: filepath.Join(home, "Desktop")},
+			{Name: "Documentos", Path: filepath.Join(home, "Documents")},
+			{Name: "Descargas", Path: filepath.Join(home, "Downloads")},
+			{Name: "Imágenes", Path: filepath.Join(home, "Pictures")},
+			{Name: "Todo mi Usuario", Path: home},
+		}
+		for _, c := range candidates {
+			if info, err := os.Stat(c.Path); err == nil && info.IsDir() {
+				items = append(items, c)
+			}
+		}
+	}
+	for ch := 'C'; ch <= 'Z'; ch++ {
+		root := fmt.Sprintf("%c:\\", ch)
+		if _, err := os.Stat(root); err == nil {
+			items = append(items, config.SharedFolder{
+				Name: fmt.Sprintf("Disco_%c", ch),
+				Path: root,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"folders": items})
+}
+
 // handleBrowseDirs permite navegar unidades y carpetas locales desde el asistente para elegir la carpeta a compartir.
 func (s *Server) handleBrowseDirs(w http.ResponseWriter, r *http.Request) {
 	cur := s.cfgMgr.Get()
@@ -376,18 +412,19 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Role            string `json:"role"`
-		DeviceName      string `json:"deviceName"`
-		Username        string `json:"username"`
-		Password        string `json:"password"`
-		SharedDir       string `json:"sharedDir"`
-		RemoteURL       string `json:"remoteUrl"`
-		RemoteUser      string `json:"remoteUser"`
-		RemotePassword  string `json:"remotePassword"`
-		DriveLetter     string `json:"driveLetter"`
-		SyncEnabled     bool   `json:"syncEnabled"`
-		ApplyHybridPwr  bool   `json:"applyHybridPower"`
-		EnableAutoStart bool   `json:"enableAutoStart"`
+		Role            string                `json:"role"`
+		DeviceName      string                `json:"deviceName"`
+		Username        string                `json:"username"`
+		Password        string                `json:"password"`
+		SharedDir       string                `json:"sharedDir"`
+		SharedFolders   []config.SharedFolder `json:"sharedFolders"`
+		RemoteURL       string                `json:"remoteUrl"`
+		RemoteUser      string                `json:"remoteUser"`
+		RemotePassword  string                `json:"remotePassword"`
+		DriveLetter     string                `json:"driveLetter"`
+		SyncEnabled     bool                  `json:"syncEnabled"`
+		ApplyHybridPwr  bool                  `json:"applyHybridPower"`
+		EnableAutoStart bool                  `json:"enableAutoStart"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
@@ -399,6 +436,9 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	if req.Username == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Debes escribir un usuario de acceso"})
 		return
+	}
+	if req.SharedDir == "" && len(req.SharedFolders) > 0 {
+		req.SharedDir = req.SharedFolders[0].Path
 	}
 	if req.SharedDir == "" {
 		req.SharedDir = config.DefaultSharedDir(req.Role)
@@ -449,6 +489,11 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		c.Username = req.Username
 		c.PasswordHash = passHash
 		c.SharedDir = req.SharedDir
+		if req.Role == "server" {
+			c.SharedFolders = req.SharedFolders
+		} else {
+			c.SharedFolders = nil
+		}
 		c.RemoteURL = strings.TrimSuffix(strings.TrimSpace(req.RemoteURL), "/")
 		c.RemoteUser = req.RemoteUser
 		if req.RemotePassword != "" {
@@ -518,16 +563,17 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		DeviceName      string `json:"deviceName"`
-		SharedDir       string `json:"sharedDir"`
-		RemoteURL       string `json:"remoteUrl"`
-		RemoteUser      string `json:"remoteUser"`
-		RemotePassword  string `json:"remotePassword"`
-		DriveLetter     string `json:"driveLetter"`
-		SyncEnabled     *bool  `json:"syncEnabled"`
-		SyncIntervalSec int    `json:"syncIntervalSec"`
-		AlertBatteryPct int    `json:"alertBatteryPct"`
-		AlertDiskPct    int    `json:"alertDiskPct"`
+		DeviceName      string                `json:"deviceName"`
+		SharedDir       string                `json:"sharedDir"`
+		SharedFolders   []config.SharedFolder `json:"sharedFolders"`
+		RemoteURL       string                `json:"remoteUrl"`
+		RemoteUser      string                `json:"remoteUser"`
+		RemotePassword  string                `json:"remotePassword"`
+		DriveLetter     string                `json:"driveLetter"`
+		SyncEnabled     *bool                 `json:"syncEnabled"`
+		SyncIntervalSec int                   `json:"syncIntervalSec"`
+		AlertBatteryPct int                   `json:"alertBatteryPct"`
+		AlertDiskPct    int                   `json:"alertDiskPct"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
@@ -539,6 +585,12 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.SharedDir != "" {
 			c.SharedDir = req.SharedDir
+		}
+		if req.SharedFolders != nil {
+			c.SharedFolders = req.SharedFolders
+			if len(req.SharedFolders) > 0 {
+				c.SharedDir = req.SharedFolders[0].Path
+			}
 		}
 		if req.RemoteURL != "" {
 			c.RemoteURL = strings.TrimSuffix(strings.TrimSpace(req.RemoteURL), "/")
@@ -661,7 +713,7 @@ func (s *Server) handlePrepareWebDAV(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
-	entries, err := files.ListDir(s.cfgMgr.Get().SharedDir, rel)
+	entries, err := files.ListMulti(s.cfgMgr.Get().GetRoots(), rel)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -671,7 +723,7 @@ func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFilesSearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
-	entries, err := files.Search(s.cfgMgr.Get().SharedDir, q)
+	entries, err := files.SearchMulti(s.cfgMgr.Get().GetRoots(), q)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -690,13 +742,19 @@ func (s *Server) handleFilesUpload(w http.ResponseWriter, r *http.Request) {
 	if rawMt := r.URL.Query().Get("mtime"); rawMt != "" {
 		mtimeMs, _ = strconv.ParseInt(rawMt, 10, 64)
 	}
+	roots := s.cfgMgr.Get().GetRoots()
+	rootDir, subDir, _, _, err := files.ResolveMulti(roots, dir)
+	if err != nil || rootDir == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Selecciona primero una carpeta enlazada para subir archivos"})
+		return
+	}
+
 	mr, err := r.MultipartReader()
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Formato multipart inválido: " + err.Error()})
 		return
 	}
 
-	root := s.cfgMgr.Get().SharedDir
 	uploaded := make([]map[string]any, 0)
 
 	for {
@@ -713,23 +771,27 @@ func (s *Server) handleFilesUpload(w http.ResponseWriter, r *http.Request) {
 			_ = part.Close()
 			continue
 		}
-		savedRel, size, err := files.SaveStream(root, dir, filename, part, mtimeMs)
+		savedRel, size, err := files.SaveStream(rootDir, subDir, filename, part, mtimeMs)
 		_ = part.Close()
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		uploaded = append(uploaded, map[string]any{"path": savedRel, "size": size})
-		s.notifyLocalChange(savedRel, "upload")
+		virtSaved := savedRel
+		if len(roots) > 1 && dir != "" {
+			virtSaved = strings.SplitN(strings.TrimPrefix(dir, "/"), "/", 2)[0] + "/" + savedRel
+		}
+		uploaded = append(uploaded, map[string]any{"path": virtSaved, "size": size})
+		s.notifyLocalChange(virtSaved, "upload")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uploaded": uploaded})
 }
 
 func (s *Server) handleFilesDownload(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
-	full, _, err := files.ResolveSafe(s.cfgMgr.Get().SharedDir, rel)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	_, _, full, _, err := files.ResolveMulti(s.cfgMgr.Get().GetRoots(), rel)
+	if err != nil || full == "" {
+		http.Error(w, "Archivo inválido", http.StatusBadRequest)
 		return
 	}
 	info, err := os.Stat(full)
@@ -744,10 +806,15 @@ func (s *Server) handleFilesDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFilesText(w http.ResponseWriter, r *http.Request) {
-	root := s.cfgMgr.Get().SharedDir
+	roots := s.cfgMgr.Get().GetRoots()
 	if r.Method == http.MethodGet {
 		rel := r.URL.Query().Get("path")
-		content, err := files.ReadText(root, rel, 10*1024*1024)
+		rootDir, sub, _, _, err := files.ResolveMulti(roots, rel)
+		if err != nil || rootDir == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Ruta inválida"})
+			return
+		}
+		content, err := files.ReadText(rootDir, sub, 10*1024*1024)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -764,7 +831,12 @@ func (s *Server) handleFilesText(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
 			return
 		}
-		if err := files.WriteText(root, req.Path, req.Content); err != nil {
+		rootDir, sub, _, _, err := files.ResolveMulti(roots, req.Path)
+		if err != nil || rootDir == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Entra a una carpeta enlazada primero"})
+			return
+		}
+		if err := files.WriteText(rootDir, sub, req.Content); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
@@ -783,17 +855,17 @@ func (s *Server) handleFilesMkdir(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
 		return
 	}
-	full, cleanRel, err := files.ResolveSafe(s.cfgMgr.Get().SharedDir, req.Path)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	_, _, full, cleanVirt, err := files.ResolveMulti(s.cfgMgr.Get().GetRoots(), req.Path)
+	if err != nil || full == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Entra primero a una carpeta enlazada para crear subcarpetas"})
 		return
 	}
 	if err := os.MkdirAll(full, 0755); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.notifyLocalChange(cleanRel, "mkdir")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": cleanRel})
+	s.notifyLocalChange(cleanVirt, "mkdir")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": cleanVirt})
 }
 
 func (s *Server) handleFilesCreate(w http.ResponseWriter, r *http.Request) {
@@ -810,13 +882,23 @@ func (s *Server) handleFilesCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
 		return
 	}
-	cleanRel, err := files.CreateTemplateFile(s.cfgMgr.Get().SharedDir, req.Dir, req.Name, req.Kind)
+	roots := s.cfgMgr.Get().GetRoots()
+	rootDir, subDir, _, _, err := files.ResolveMulti(roots, req.Dir)
+	if err != nil || rootDir == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Entra primero a una carpeta enlazada para crear archivos"})
+		return
+	}
+	cleanRel, err := files.CreateTemplateFile(rootDir, subDir, req.Name, req.Kind)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.notifyLocalChange(cleanRel, "create")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": cleanRel})
+	virtPath := cleanRel
+	if len(roots) > 1 && req.Dir != "" {
+		virtPath = strings.SplitN(strings.TrimPrefix(req.Dir, "/"), "/", 2)[0] + "/" + cleanRel
+	}
+	s.notifyLocalChange(virtPath, "create")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": virtPath})
 }
 
 func (s *Server) handleFilesRename(w http.ResponseWriter, r *http.Request) {
@@ -828,13 +910,23 @@ func (s *Server) handleFilesRename(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
 		return
 	}
-	newRel, err := files.RenamePath(s.cfgMgr.Get().SharedDir, req.Path, req.NewName)
+	roots := s.cfgMgr.Get().GetRoots()
+	rootDir, sub, _, _, err := files.ResolveMulti(roots, req.Path)
+	if err != nil || rootDir == "" || sub == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No se puede renombrar una carpeta raíz enlazada"})
+		return
+	}
+	newRel, err := files.RenamePath(rootDir, sub, req.NewName)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.notifyLocalChange(newRel, "rename")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": newRel})
+	virtPath := newRel
+	if len(roots) > 1 {
+		virtPath = strings.SplitN(strings.TrimPrefix(req.Path, "/"), "/", 2)[0] + "/" + newRel
+	}
+	s.notifyLocalChange(virtPath, "rename")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": virtPath})
 }
 
 func (s *Server) handleFilesDelete(w http.ResponseWriter, r *http.Request) {
@@ -845,7 +937,13 @@ func (s *Server) handleFilesDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
 		return
 	}
-	if err := files.MoveToTrash(s.cfgMgr.Get().SharedDir, req.Path); err != nil {
+	roots := s.cfgMgr.Get().GetRoots()
+	rootDir, sub, _, _, err := files.ResolveMulti(roots, req.Path)
+	if err != nil || rootDir == "" || sub == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No se puede eliminar una carpeta raíz enlazada"})
+		return
+	}
+	if err := files.MoveToTrash(rootDir, sub); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
@@ -862,9 +960,9 @@ func (s *Server) handleFilesOpen(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON inválido"})
 		return
 	}
-	full, _, err := files.ResolveSafe(s.cfgMgr.Get().SharedDir, req.Path)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	_, _, full, _, err := files.ResolveMulti(s.cfgMgr.Get().GetRoots(), req.Path)
+	if err != nil || full == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Ruta inválida"})
 		return
 	}
 	if _, err := os.Stat(full); err != nil {
@@ -889,8 +987,8 @@ func (s *Server) handleFilesReveal(w http.ResponseWriter, r *http.Request) {
 		Path string `json:"path"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	full, _, err := files.ResolveSafe(s.cfgMgr.Get().SharedDir, req.Path)
-	if err != nil {
+	_, _, full, _, err := files.ResolveMulti(s.cfgMgr.Get().GetRoots(), req.Path)
+	if err != nil || full == "" {
 		full = s.cfgMgr.Get().SharedDir
 	}
 	_ = os.MkdirAll(full, 0755)
@@ -900,7 +998,7 @@ func (s *Server) handleFilesReveal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSyncManifest(w http.ResponseWriter, r *http.Request) {
-	items, err := files.BuildManifest(s.cfgMgr.Get().SharedDir)
+	items, err := files.BuildManifestMulti(s.cfgMgr.Get().GetRoots())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

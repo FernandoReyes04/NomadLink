@@ -1,3 +1,8 @@
+export interface SharedFolder {
+  name: string
+  path: string
+}
+
 export interface PublicConfig {
   configured: boolean
   role: 'server' | 'client'
@@ -5,6 +10,7 @@ export interface PublicConfig {
   port: number
   username: string
   sharedDir: string
+  sharedFolders: SharedFolder[]
   remoteUrl: string
   remoteUser: string
   hasRemotePass: boolean

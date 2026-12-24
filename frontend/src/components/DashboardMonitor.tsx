@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -7,18 +7,22 @@ import {
   Bell,
   CheckCircle2,
   Cpu,
+  Folder,
+  FolderOpen,
   HardDrive,
   Lock,
   Moon,
   Network,
+  Plus,
   Power,
   RefreshCw,
   Shield,
+  Trash2,
   Unplug,
   Wrench,
 } from 'lucide-react'
 import { apiFetch, formatUptime } from '../api'
-import { Alert, Metrics, PublicConfig, SyncStatus, TailscaleStatus } from '../types'
+import { Alert, Metrics, PublicConfig, SharedFolder, SyncStatus, TailscaleStatus } from '../types'
 
 interface Props {
   config: PublicConfig
@@ -42,6 +46,64 @@ export const DashboardMonitor: React.FC<Props> = ({
   const [actionMsg, setActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [monitorTarget, setMonitorTarget] = useState<'remote' | 'local'>('remote')
+  const [quickFolders, setQuickFolders] = useState<SharedFolder[]>([])
+
+  useEffect(() => {
+    if (config.role === 'server') {
+      apiFetch<{ folders: SharedFolder[] }>('/api/system/quick-folders')
+        .then((res) => setQuickFolders(res.folders || []))
+        .catch(() => {})
+    }
+  }, [config.role])
+
+  const saveSharedFolders = async (next: SharedFolder[]) => {
+    if (next.length === 0) {
+      setActionMsg({ type: 'err', text: 'Debe quedar al menos una carpeta enlazada.' })
+      return
+    }
+    setBusy(true)
+    setActionMsg(null)
+    try {
+      await apiFetch('/api/config', {
+        method: 'POST',
+        body: JSON.stringify({ sharedFolders: next }),
+      })
+      setActionMsg({ type: 'ok', text: 'Carpetas enlazadas actualizadas.' })
+      onRefreshStatus()
+    } catch (err: any) {
+      setActionMsg({ type: 'err', text: err.message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const addQuickFolder = (qf: SharedFolder) => {
+    const cur = config.sharedFolders || []
+    if (cur.some((f) => f.path.toLowerCase() === qf.path.toLowerCase())) return
+    saveSharedFolders([...cur, qf])
+  }
+
+  const pickAndAddFolder = async () => {
+    setBusy(true)
+    try {
+      const res = await apiFetch<{ cancelled: boolean; path: string }>('/api/system/pick-folder', { method: 'POST' })
+      if (!res.cancelled && res.path) {
+        const cur = config.sharedFolders || []
+        if (!cur.some((f) => f.path.toLowerCase() === res.path.toLowerCase())) {
+          const base = res.path.split(/[\\/]/).filter(Boolean).pop() || `Disco_${res.path[0]}`
+          let name = base
+          if (cur.some((f) => f.name.toLowerCase() === name.toLowerCase())) {
+            name = `${base}_${cur.length + 1}`
+          }
+          await saveSharedFolders([...cur, { name, path: res.path }])
+        }
+      }
+    } catch (err: any) {
+      setActionMsg({ type: 'err', text: err.message })
+    } finally {
+      setBusy(false)
+    }
+  }
 
   // En modo Cliente, el usuario puede alternar entre monitorear el Servidor remoto o Este Equipo (Cliente)
   const canViewRemote = config.role === 'client' && !!sync?.remoteMetrics
@@ -344,6 +406,69 @@ export const DashboardMonitor: React.FC<Props> = ({
               >
                 <Moon className="w-3.5 h-3.5" /> Suspender
               </button>
+            </div>
+
+            {/* Gestión en vivo de carpetas enlazadas */}
+            <div className="pt-2 border-t border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-300">
+                  Carpetas Enlazadas ({config.sharedFolders?.length || 0})
+                </span>
+                <button
+                  onClick={pickAndAddFolder}
+                  disabled={busy}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" /> Agregar carpeta
+                </button>
+              </div>
+
+              {quickFolders.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {quickFolders.map((qf) => {
+                    const added = (config.sharedFolders || []).some((f) => f.path.toLowerCase() === qf.path.toLowerCase())
+                    return (
+                      <button
+                        key={qf.path}
+                        onClick={() => addQuickFolder(qf)}
+                        disabled={busy || added}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] border transition ${
+                          added
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 opacity-70'
+                            : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        <Plus className="w-3 h-3" /> {qf.name}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
+              <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
+                {(config.sharedFolders || []).map((f) => (
+                  <div
+                    key={f.path}
+                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="font-semibold text-slate-200 shrink-0">{f.name}</span>
+                      <span className="text-slate-500 font-mono truncate">{f.path}</span>
+                    </div>
+                    {(config.sharedFolders?.length || 0) > 1 && (
+                      <button
+                        onClick={() => saveSharedFolders((config.sharedFolders || []).filter((x) => x.path !== f.path))}
+                        disabled={busy}
+                        className="p-1 rounded hover:bg-rose-500/20 text-rose-400 shrink-0"
+                        title="Quitar carpeta"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         )}

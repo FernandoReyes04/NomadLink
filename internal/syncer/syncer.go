@@ -47,7 +47,8 @@ type Engine struct {
 	mu            sync.RWMutex
 	status        Status
 	triggerCh     chan struct{}
-	watchDir      string
+	watchKey      string
+	watchRoots    []config.SharedFolder
 	watcher       *fsnotify.Watcher
 	applyingLocal atomic.Bool
 	statePath     string
@@ -126,24 +127,34 @@ func (e *Engine) watchLoop() {
 
 	for {
 		cfg := e.cfgMgr.Get()
-		if !cfg.Configured || cfg.SharedDir == "" {
+		roots := cfg.GetRoots()
+		if !cfg.Configured || len(roots) == 0 {
 			time.Sleep(1 * time.Second)
 			continue
 		}
 
-		if e.watcher == nil || e.watchDir != cfg.SharedDir {
+		var keyParts []string
+		for _, r := range roots {
+			keyParts = append(keyParts, r.Name+"="+r.Path)
+		}
+		newKey := strings.Join(keyParts, "|")
+
+		if e.watcher == nil || e.watchKey != newKey {
 			if e.watcher != nil {
 				_ = e.watcher.Close()
 			}
-			_ = os.MkdirAll(cfg.SharedDir, 0755)
 			w, err := fsnotify.NewWatcher()
 			if err != nil {
 				time.Sleep(2 * time.Second)
 				continue
 			}
 			e.watcher = w
-			e.watchDir = cfg.SharedDir
-			_ = addRecursiveWatches(w, cfg.SharedDir)
+			e.watchKey = newKey
+			e.watchRoots = roots
+			for _, r := range roots {
+				_ = os.MkdirAll(r.Path, 0755)
+				_ = addRecursiveWatches(w, r.Path)
+			}
 		}
 
 		select {
@@ -156,12 +167,21 @@ func (e *Engine) watchLoop() {
 			if e.applyingLocal.Load() {
 				continue
 			}
-			rel, err := filepath.Rel(e.watchDir, ev.Name)
-			if err != nil {
-				continue
+
+			var relSlash string
+			for _, r := range e.watchRoots {
+				rel, err := filepath.Rel(r.Path, ev.Name)
+				if err == nil && !strings.HasPrefix(rel, "..") {
+					rs := filepath.ToSlash(rel)
+					if len(e.watchRoots) > 1 {
+						relSlash = r.Name + "/" + rs
+					} else {
+						relSlash = rs
+					}
+					break
+				}
 			}
-			relSlash := filepath.ToSlash(rel)
-			if files.IsInternalPath(relSlash) {
+			if relSlash == "" || files.IsInternalPath(relSlash) {
 				continue
 			}
 			if ev.Has(fsnotify.Create) {

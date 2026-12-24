@@ -9,45 +9,85 @@ import (
 	"sync"
 )
 
+type SharedFolder struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
 type Config struct {
-	Configured      bool   `json:"configured"`
-	Role            string `json:"role"` // "server" | "client"
-	DeviceName      string `json:"deviceName"`
-	Port            int    `json:"port"`
-	Username        string `json:"username"`
-	PasswordHash    string `json:"passwordHash,omitempty"`
-	AuthSecret      string `json:"authSecret,omitempty"`
-	SharedDir       string `json:"sharedDir"`
-	RemoteURL       string `json:"remoteUrl"`
-	RemoteUser      string `json:"remoteUser"`
-	RemotePassword  string `json:"remotePassword,omitempty"`
-	DriveLetter     string `json:"driveLetter"`
-	SyncEnabled     bool   `json:"syncEnabled"`
-	SyncIntervalSec int    `json:"syncIntervalSec"`
-	AlertBatteryPct int    `json:"alertBatteryPct"`
-	AlertDiskPct    int    `json:"alertDiskPct"`
-	HybridPowerSet  bool   `json:"hybridPowerSet"`
-	AutoStartSet    bool   `json:"autoStartSet"`
+	Configured      bool           `json:"configured"`
+	Role            string         `json:"role"` // "server" | "client"
+	DeviceName      string         `json:"deviceName"`
+	Port            int            `json:"port"`
+	Username        string         `json:"username"`
+	PasswordHash    string         `json:"passwordHash,omitempty"`
+	AuthSecret      string         `json:"authSecret,omitempty"`
+	SharedDir       string         `json:"sharedDir"`
+	SharedFolders   []SharedFolder `json:"sharedFolders,omitempty"`
+	RemoteURL       string         `json:"remoteUrl"`
+	RemoteUser      string         `json:"remoteUser"`
+	RemotePassword  string         `json:"remotePassword,omitempty"`
+	DriveLetter     string         `json:"driveLetter"`
+	SyncEnabled     bool           `json:"syncEnabled"`
+	SyncIntervalSec int            `json:"syncIntervalSec"`
+	AlertBatteryPct int            `json:"alertBatteryPct"`
+	AlertDiskPct    int            `json:"alertDiskPct"`
+	HybridPowerSet  bool           `json:"hybridPowerSet"`
+	AutoStartSet    bool           `json:"autoStartSet"`
 }
 
 // PublicConfig es la vista segura que se devuelve al frontend (sin secretos).
 type PublicConfig struct {
-	Configured      bool   `json:"configured"`
-	Role            string `json:"role"`
-	DeviceName      string `json:"deviceName"`
-	Port            int    `json:"port"`
-	Username        string `json:"username"`
-	SharedDir       string `json:"sharedDir"`
-	RemoteURL       string `json:"remoteUrl"`
-	RemoteUser      string `json:"remoteUser"`
-	HasRemotePass   bool   `json:"hasRemotePass"`
-	DriveLetter     string `json:"driveLetter"`
-	SyncEnabled     bool   `json:"syncEnabled"`
-	SyncIntervalSec int    `json:"syncIntervalSec"`
-	AlertBatteryPct int    `json:"alertBatteryPct"`
-	AlertDiskPct    int    `json:"alertDiskPct"`
-	HybridPowerSet  bool   `json:"hybridPowerSet"`
-	AutoStartSet    bool   `json:"autoStartSet"`
+	Configured      bool           `json:"configured"`
+	Role            string         `json:"role"`
+	DeviceName      string         `json:"deviceName"`
+	Port            int            `json:"port"`
+	Username        string         `json:"username"`
+	SharedDir       string         `json:"sharedDir"`
+	SharedFolders   []SharedFolder `json:"sharedFolders"`
+	RemoteURL       string         `json:"remoteUrl"`
+	RemoteUser      string         `json:"remoteUser"`
+	HasRemotePass   bool           `json:"hasRemotePass"`
+	DriveLetter     string         `json:"driveLetter"`
+	SyncEnabled     bool           `json:"syncEnabled"`
+	SyncIntervalSec int            `json:"syncIntervalSec"`
+	AlertBatteryPct int            `json:"alertBatteryPct"`
+	AlertDiskPct    int            `json:"alertDiskPct"`
+	HybridPowerSet  bool           `json:"hybridPowerSet"`
+	AutoStartSet    bool           `json:"autoStartSet"`
+}
+
+// GetRoots devuelve todas las carpetas enlazadas activas (soporta 1 o múltiples carpetas).
+func (c Config) GetRoots() []SharedFolder {
+	if c.Role == "server" && len(c.SharedFolders) > 0 {
+		out := make([]SharedFolder, 0, len(c.SharedFolders))
+		seen := make(map[string]bool)
+		for _, f := range c.SharedFolders {
+			p := filepath.Clean(f.Path)
+			if p == "" || p == "." {
+				continue
+			}
+			name := f.Name
+			if name == "" {
+				name = filepath.Base(p)
+				if name == "" || name == `\` || name == "/" {
+					name = "Disco_" + string(p[0])
+				}
+			}
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, SharedFolder{Name: name, Path: p})
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if c.SharedDir != "" {
+		return []SharedFolder{{Name: filepath.Base(c.SharedDir), Path: filepath.Clean(c.SharedDir)}}
+	}
+	return nil
 }
 
 type Manager struct {
@@ -160,6 +200,7 @@ func (m *Manager) Public() PublicConfig {
 		Port:            c.Port,
 		Username:        c.Username,
 		SharedDir:       c.SharedDir,
+		SharedFolders:   c.GetRoots(),
 		RemoteURL:       c.RemoteURL,
 		RemoteUser:      c.RemoteUser,
 		HasRemotePass:   c.RemotePassword != "",

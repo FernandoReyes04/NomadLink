@@ -2,17 +2,20 @@ import React, { useEffect, useState } from 'react'
 import {
   CheckCircle2,
   ExternalLink,
+  Folder,
   FolderOpen,
   HardDrive,
   Monitor,
+  Plus,
   RefreshCw,
   Server,
   ShieldCheck,
+  Trash2,
   Wifi,
   AlertTriangle,
 } from 'lucide-react'
 import { apiFetch, setToken } from '../api'
-import { PublicConfig, TailscaleStatus } from '../types'
+import { PublicConfig, SharedFolder, TailscaleStatus } from '../types'
 
 interface Props {
   initialConfig: PublicConfig
@@ -31,6 +34,14 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
   const [username, setUsername] = useState(initialConfig.username || '')
   const [password, setPassword] = useState('')
   const [sharedDir, setSharedDir] = useState(initialConfig.sharedDir || '')
+  const [sharedFolders, setSharedFolders] = useState<SharedFolder[]>(
+    initialConfig.sharedFolders && initialConfig.sharedFolders.length > 0
+      ? initialConfig.sharedFolders
+      : initialConfig.sharedDir
+      ? [{ name: initialConfig.sharedDir.split(/[\\/]/).filter(Boolean).pop() || 'Archivos', path: initialConfig.sharedDir }]
+      : []
+  )
+  const [quickFolders, setQuickFolders] = useState<SharedFolder[]>([])
   const [remoteUrl, setRemoteUrl] = useState(initialConfig.remoteUrl || '')
   const [remoteUser, setRemoteUser] = useState(initialConfig.remoteUser || '')
   const [remotePassword, setRemotePassword] = useState('')
@@ -43,7 +54,22 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
   const [error, setError] = useState('')
   const [pickingFolder, setPickingFolder] = useState(false)
 
-  const openFolderPicker = async () => {
+  const addFolder = (folder: SharedFolder) => {
+    setSharedFolders((prev) => {
+      if (prev.some((f) => f.path.toLowerCase() === folder.path.toLowerCase())) return prev
+      let name = folder.name.trim() || folder.path.split(/[\\/]/).filter(Boolean).pop() || 'Carpeta'
+      if (prev.some((f) => f.name.toLowerCase() === name.toLowerCase())) {
+        name = `${name}_${prev.length + 1}`
+      }
+      return [...prev, { name, path: folder.path }]
+    })
+  }
+
+  const removeFolder = (path: string) => {
+    setSharedFolders((prev) => prev.filter((f) => f.path !== path))
+  }
+
+  const openFolderPicker = async (appendToServerList = false) => {
     setPickingFolder(true)
     setError('')
     try {
@@ -51,7 +77,12 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
         method: 'POST',
       })
       if (!res.cancelled && res.path) {
-        setSharedDir(res.path)
+        if (appendToServerList) {
+          const base = res.path.split(/[\\/]/).filter(Boolean).pop() || `Disco_${res.path[0]}`
+          addFolder({ name: base, path: res.path })
+        } else {
+          setSharedDir(res.path)
+        }
       }
     } catch (err: any) {
       setError(err.message || 'No se pudo abrir el explorador de Windows')
@@ -74,6 +105,9 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
 
   useEffect(() => {
     checkTailscale()
+    apiFetch<{ folders: SharedFolder[] }>('/api/system/quick-folders')
+      .then((res) => setQuickFolders(res.folders || []))
+      .catch(() => {})
   }, [])
 
   const handleSave = async (e: React.FormEvent) => {
@@ -85,6 +119,10 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
     }
     if (!password && !initialConfig.configured) {
       setError('Crea una contraseña de acceso para proteger tus archivos.')
+      return
+    }
+    if (role === 'server' && sharedFolders.length === 0) {
+      setError('Agrega al menos una carpeta (ej. Escritorio) para compartir desde el Servidor.')
       return
     }
     if (role === 'client' && !remoteUrl.trim()) {
@@ -100,7 +138,8 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
           deviceName,
           username,
           password,
-          sharedDir,
+          sharedDir: role === 'server' ? sharedFolders[0]?.path || sharedDir : sharedDir,
+          sharedFolders: role === 'server' ? sharedFolders : [],
           remoteUrl: remoteUrl.trim(),
           remoteUser: remoteUser || username,
           remotePassword: remotePassword || password,
@@ -309,29 +348,102 @@ export const SetupWizard: React.FC<Props> = ({ initialConfig, onComplete }) => {
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">
-                    {role === 'server' ? 'Carpeta de documentos a compartir' : 'Carpeta local sincronizada en este Cliente'}
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      value={sharedDir}
-                      onChange={(e) => setSharedDir(e.target.value)}
-                      placeholder={role === 'server' ? 'Selecciona una carpeta...' : 'Selecciona carpeta local...'}
-                      className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
-                    />
+                {role === 'client' && (
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      Carpeta local sincronizada en este Cliente
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        value={sharedDir}
+                        onChange={(e) => setSharedDir(e.target.value)}
+                        placeholder="Selecciona carpeta local..."
+                        className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => openFolderPicker(false)}
+                        disabled={pickingFolder}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-xs font-semibold text-slate-200 shrink-0 transition"
+                      >
+                        <FolderOpen className="w-4 h-4 text-amber-400" />
+                        {pickingFolder ? 'Abriendo...' : 'Examinar'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {role === 'server' && (
+                <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-indigo-300 uppercase tracking-wider">
+                      Carpetas enlazadas ({sharedFolders.length}) — puedes elegir varias o todo el equipo
+                    </span>
                     <button
                       type="button"
-                      onClick={openFolderPicker}
+                      onClick={() => openFolderPicker(true)}
                       disabled={pickingFolder}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-xs font-semibold text-slate-200 shrink-0 transition"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold text-white transition"
                     >
-                      <FolderOpen className="w-4 h-4 text-amber-400" />
-                      {pickingFolder ? 'Abriendo...' : 'Examinar'}
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      {pickingFolder ? 'Abriendo...' : 'Examinar y agregar...'}
                     </button>
                   </div>
+
+                  {quickFolders.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {quickFolders.map((qf) => {
+                        const added = sharedFolders.some((f) => f.path.toLowerCase() === qf.path.toLowerCase())
+                        return (
+                          <button
+                            type="button"
+                            key={qf.path}
+                            onClick={() => addFolder(qf)}
+                            disabled={added}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs border transition ${
+                              added
+                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 opacity-75'
+                                : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
+                            }`}
+                          >
+                            <Plus className="w-3 h-3" /> {qf.name}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {sharedFolders.length === 0 ? (
+                    <div className="text-xs text-slate-500 py-2">
+                      Haz clic en <strong>+ Escritorio</strong>, <strong>+ Documentos</strong> o <strong>Examinar y agregar...</strong>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                      {sharedFolders.map((f) => (
+                        <div
+                          key={f.path}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Folder className="w-4 h-4 text-amber-400 shrink-0" />
+                            <span className="font-semibold text-white shrink-0">{f.name}</span>
+                            <span className="text-slate-500 font-mono truncate">{f.path}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removeFolder(f.path)}
+                            className="p-1 rounded hover:bg-rose-500/20 text-rose-400 shrink-0"
+                            title="Quitar carpeta"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              </div>
+              )}
 
               <div className="grid sm:grid-cols-2 gap-3">
                 <div>

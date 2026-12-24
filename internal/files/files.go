@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"nomadlink/internal/config"
 )
 
 const (
@@ -48,14 +50,160 @@ var previewExts = map[string]bool{
 	".gif": true, ".webp": true, ".svg": true,
 }
 
+var systemExcludedDirs = map[string]bool{
+	"appdata": true, "windows": true, "program files": true,
+	"program files (x86)": true, "programdata": true, "$recycle.bin": true,
+	"system volume information": true, "recovery": true, "perflogs": true,
+	"msocache": true, "node_modules": true, ".git": true, "intel": true,
+}
+
 func IsInternalPath(rel string) bool {
 	norm := strings.TrimPrefix(filepath.ToSlash(rel), "/")
 	base := filepath.Base(norm)
-	if strings.HasPrefix(base, "~$") || strings.HasSuffix(strings.ToLower(base), ".tmp") || strings.HasSuffix(strings.ToLower(base), ".nomadtmp") {
+	lowerBase := strings.ToLower(base)
+	if strings.HasPrefix(base, "~$") || strings.HasSuffix(lowerBase, ".tmp") || strings.HasSuffix(lowerBase, ".nomadtmp") ||
+		strings.HasPrefix(lowerBase, "ntuser.") || lowerBase == "desktop.ini" || lowerBase == "thumbs.db" || lowerBase == "pagefile.sys" || lowerBase == "hiberfil.sys" {
 		return true
+	}
+	for _, seg := range strings.Split(norm, "/") {
+		if systemExcludedDirs[strings.ToLower(seg)] {
+			return true
+		}
 	}
 	return norm == TrashFolder || strings.HasPrefix(norm, TrashFolder+"/") ||
 		norm == HistoryFolder || strings.HasPrefix(norm, HistoryFolder+"/")
+}
+
+// ResolveMulti resuelve una ruta virtual contra 1 o varias carpetas enlazadas.
+// Devuelve: (rootDirFísico, rutaRelativaDentroDelRoot, rutaFullFísica, rutaVirtualLimpia, error)
+func ResolveMulti(roots []config.SharedFolder, virtualPath string) (string, string, string, string, error) {
+	if len(roots) == 0 {
+		return "", "", "", "", errors.New("no hay carpetas enlazadas configuradas")
+	}
+	cleanVirt := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+strings.ReplaceAll(virtualPath, "\\", "/"))), "/")
+	if cleanVirt == "." {
+		cleanVirt = ""
+	}
+
+	if len(roots) == 1 {
+		full, cleanRel, err := ResolveSafe(roots[0].Path, cleanVirt)
+		return roots[0].Path, cleanRel, full, cleanRel, err
+	}
+
+	if cleanVirt == "" {
+		return "", "", "", "", nil
+	}
+
+	parts := strings.SplitN(cleanVirt, "/", 2)
+	rootName := parts[0]
+	sub := ""
+	if len(parts) > 1 {
+		sub = parts[1]
+	}
+
+	for _, r := range roots {
+		if strings.EqualFold(r.Name, rootName) {
+			full, cleanSub, err := ResolveSafe(r.Path, sub)
+			if err != nil {
+				return "", "", "", "", err
+			}
+			virt := r.Name
+			if cleanSub != "" {
+				virt = r.Name + "/" + cleanSub
+			}
+			return r.Path, cleanSub, full, virt, nil
+		}
+	}
+	return "", "", "", "", errors.New("carpeta enlazada no encontrada: " + rootName)
+}
+
+func ListMulti(roots []config.SharedFolder, virtualPath string) ([]Entry, error) {
+	if len(roots) == 0 {
+		return []Entry{}, nil
+	}
+	if len(roots) == 1 {
+		return ListDir(roots[0].Path, virtualPath)
+	}
+	cleanVirt := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+strings.ReplaceAll(virtualPath, "\\", "/"))), "/")
+	if cleanVirt == "" || cleanVirt == "." {
+		res := make([]Entry, 0, len(roots))
+		for _, r := range roots {
+			mod := time.Now().UnixMilli()
+			if info, err := os.Stat(r.Path); err == nil {
+				mod = info.ModTime().UnixMilli()
+			}
+			res = append(res, Entry{
+				Name:    r.Name,
+				Path:    r.Name,
+				IsDir:   true,
+				ModTime: mod,
+			})
+		}
+		return res, nil
+	}
+	rootDir, sub, _, _, err := ResolveMulti(roots, cleanVirt)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := ListDir(rootDir, sub)
+	if err != nil {
+		return nil, err
+	}
+	rootPrefix := strings.SplitN(cleanVirt, "/", 2)[0]
+	for i := range entries {
+		entries[i].Path = rootPrefix + "/" + entries[i].Path
+	}
+	return entries, nil
+}
+
+func SearchMulti(roots []config.SharedFolder, query string) ([]Entry, error) {
+	if len(roots) == 0 {
+		return []Entry{}, nil
+	}
+	if len(roots) == 1 {
+		return Search(roots[0].Path, query)
+	}
+	all := make([]Entry, 0, 64)
+	for _, r := range roots {
+		list, err := Search(r.Path, query)
+		if err != nil {
+			continue
+		}
+		for _, it := range list {
+			it.Path = r.Name + "/" + it.Path
+			all = append(all, it)
+			if len(all) >= 200 {
+				return all, nil
+			}
+		}
+	}
+	return all, nil
+}
+
+func BuildManifestMulti(roots []config.SharedFolder) ([]ManifestItem, error) {
+	if len(roots) == 0 {
+		return []ManifestItem{}, nil
+	}
+	if len(roots) == 1 {
+		return BuildManifest(roots[0].Path)
+	}
+	all := make([]ManifestItem, 0, 256)
+	for _, r := range roots {
+		all = append(all, ManifestItem{
+			Path:    r.Name,
+			IsDir:   true,
+			ModTime: time.Now().UnixMilli(),
+		})
+		items, err := BuildManifest(r.Path)
+		if err != nil {
+			continue
+		}
+		for _, it := range items {
+			it.Path = r.Name + "/" + it.Path
+			all = append(all, it)
+		}
+	}
+	return all, nil
 }
 
 // ResolveSafe garantiza que la ruta relativa no salga jamás de rootDir.
