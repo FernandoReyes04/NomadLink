@@ -97,13 +97,13 @@ func main() {
 
 	systray.Run(func() {
 		systray.SetIcon(generateTrayIconICO())
-		systray.SetTitle("NomadLink")
-		systray.SetTooltip("NomadLink — Servidor Personal Híbrido (Activo)")
+		systray.SetTitle("P2P")
+		systray.SetTooltip("P2P — Peer-to-Peer Sync & Remote Access (Activo)")
 
-		mOpen := systray.AddMenuItem("Abrir NomadLink", "Abrir la ventana principal de NomadLink")
-		mFolder := systray.AddMenuItem("Abrir Carpeta de Archivos", "Abrir carpeta local sincronizada")
+		mOpen := systray.AddMenuItem("Abrir P2P", "Abrir la ventana principal de P2P")
+		mFolder := systray.AddMenuItem("Abrir Carpeta Sincronizada", "Abrir carpeta local sincronizada")
 		systray.AddSeparator()
-		mQuit := systray.AddMenuItem("Salir de NomadLink", "Detener el servidor")
+		mQuit := systray.AddMenuItem("Salir de P2P", "Detener el servicio P2P")
 
 		if !*minimized {
 			go func() {

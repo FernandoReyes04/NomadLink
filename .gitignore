@@ -1,6 +1,7 @@
 # Binarios compilados
 *.exe
 /NomadLink.exe
+/P2P.exe
 /dist/
 /web/dist/
 !/web/dist/.gitkeep

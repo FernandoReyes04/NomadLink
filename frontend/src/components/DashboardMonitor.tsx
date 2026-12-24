@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import { apiFetch, formatUptime } from '../api'
 import { Alert, Metrics, PublicConfig, SharedFolder, SyncStatus, TailscaleStatus } from '../types'
+import { GlassModal, GlassModalConfig } from './GlassModal'
 
 interface Props {
   config: PublicConfig
@@ -47,6 +48,7 @@ export const DashboardMonitor: React.FC<Props> = ({
   const [busy, setBusy] = useState(false)
   const [monitorTarget, setMonitorTarget] = useState<'remote' | 'local'>('remote')
   const [quickFolders, setQuickFolders] = useState<SharedFolder[]>([])
+  const [modal, setModal] = useState<GlassModalConfig | null>(null)
 
   useEffect(() => {
     if (config.role === 'server') {
@@ -132,46 +134,51 @@ export const DashboardMonitor: React.FC<Props> = ({
   return (
     <div className="space-y-6">
       {/* Banner superior */}
-      <div className="flex flex-wrap items-center justify-between gap-4 bg-slate-900/80 border border-slate-800 rounded-2xl p-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 glass-panel rounded-3xl p-5">
         <div>
-          <div className="text-xs uppercase tracking-wider text-indigo-400 font-semibold">
+          <div className="text-[11px] uppercase tracking-wider text-[#0066FF] font-bold">
             {showingRemote
               ? 'Monitoreando Servidor Remoto en Tiempo Real'
               : config.role === 'server'
               ? 'Equipo Servidor Principal (Tiempo Real)'
               : 'Este Equipo — Modo Cliente (Tiempo Real)'}
           </div>
-          <div className="text-sm text-slate-400 mt-0.5 flex flex-wrap items-center gap-3">
+          <div className="text-sm text-slate-600 mt-1 flex flex-wrap items-center gap-3">
             <span>
-              Equipo: <strong className="text-slate-200">{showingRemote ? config.remoteUrl : config.deviceName}</strong>
+              Equipo: <strong className="text-slate-900">{showingRemote ? config.remoteUrl : config.deviceName}</strong>
             </span>
             {tailscale?.selfIp && (
               <span>
-                Tailscale IP: <code className="bg-slate-800 px-1.5 py-0.5 rounded text-emerald-300">{tailscale.selfIp}</code>
+                Tailscale IP:{' '}
+                <code className="bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200 text-slate-800 font-semibold text-xs">
+                  {tailscale.selfIp}
+                </code>
               </span>
             )}
-            {activeMetrics && <span>Encendido hace: {formatUptime(activeMetrics.uptimeSec)}</span>}
+            {activeMetrics && <span>Activo hace: {formatUptime(activeMetrics.uptimeSec)}</span>}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           {config.role === 'client' && (
-            <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+            <div className="flex items-center gap-1 bg-slate-200/70 p-1 rounded-full border border-slate-300/60">
               <button
                 onClick={() => setMonitorTarget('remote')}
                 disabled={!canViewRemote}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
                   showingRemote
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-400 hover:text-white disabled:opacity-40'
+                    ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80'
+                    : 'text-slate-600 hover:text-slate-900 disabled:opacity-40'
                 }`}
               >
                 Servidor Remoto
               </button>
               <button
                 onClick={() => setMonitorTarget('local')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-                  !showingRemote ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
+                  !showingRemote
+                    ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 Este Equipo (Cliente)
@@ -183,7 +190,7 @@ export const DashboardMonitor: React.FC<Props> = ({
             <button
               onClick={() => runAction('/api/sync/now', undefined, 'Sincronización iniciada')}
               disabled={busy}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full glass-btn-emerald text-xs font-semibold"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${sync?.state === 'syncing' ? 'animate-spin' : ''}`} />
               Sincronizar Ahora
@@ -194,10 +201,10 @@ export const DashboardMonitor: React.FC<Props> = ({
 
       {actionMsg && (
         <div
-          className={`p-3.5 rounded-xl text-sm border ${
+          className={`p-4 rounded-2xl text-xs font-semibold border shadow-xs ${
             actionMsg.type === 'ok'
-              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-              : 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-700'
           }`}
         >
           {actionMsg.text}
@@ -207,46 +214,48 @@ export const DashboardMonitor: React.FC<Props> = ({
       {/* Tarjetas de métricas */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Batería */}
-        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 space-y-2">
-          <div className="flex items-center justify-between text-slate-400 text-xs">
+        <div className="glass-panel rounded-3xl p-5 space-y-2.5">
+          <div className="flex items-center justify-between text-slate-500 text-xs font-semibold">
             <span>Batería y Energía</span>
             {activeMetrics?.battery.acPlugged ? (
-              <BatteryCharging className="w-5 h-5 text-emerald-400" />
+              <BatteryCharging className="w-5 h-5 text-emerald-600" />
             ) : (
-              <Battery className="w-5 h-5 text-amber-400" />
+              <Battery className="w-5 h-5 text-amber-600" />
             )}
           </div>
           {activeMetrics?.battery.hasBattery ? (
             <>
-              <div className="text-2xl font-bold text-white">{activeMetrics.battery.percent}%</div>
-              <div className="text-xs text-slate-400">
-                {activeMetrics.battery.acPlugged ? 'Conectada a corriente (Modo 24/7)' : 'Usando batería'}
+              <div className="text-2xl font-bold text-slate-900 tracking-tight">{activeMetrics.battery.percent}%</div>
+              <div className="text-xs text-slate-600">
+                {activeMetrics.battery.acPlugged ? 'Conectado a corriente (Modo 24/7)' : 'Usando batería'}
               </div>
             </>
           ) : (
             <>
-              <div className="text-xl font-bold text-white">Corriente AC</div>
-              <div className="text-xs text-slate-400">Sin batería detectada</div>
+              <div className="text-xl font-bold text-slate-900 tracking-tight">Corriente AC</div>
+              <div className="text-xs text-slate-500">Alimentación directa</div>
             </>
           )}
         </div>
 
-        {/* Disco 480GB */}
-        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 space-y-2">
-          <div className="flex items-center justify-between text-slate-400 text-xs">
+        {/* Almacenamiento */}
+        <div className="glass-panel rounded-3xl p-5 space-y-2.5">
+          <div className="flex items-center justify-between text-slate-500 text-xs font-semibold">
             <span>Almacenamiento ({activeMetrics?.diskPath || 'C:\\'})</span>
-            <HardDrive className="w-5 h-5 text-indigo-400" />
+            <HardDrive className="w-5 h-5 text-[#0066FF]" />
           </div>
-          <div className="text-2xl font-bold text-white">{activeMetrics ? `${activeMetrics.diskFreeGb} GB libres` : '--'}</div>
-          <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+          <div className="text-2xl font-bold text-slate-900 tracking-tight">
+            {activeMetrics ? `${activeMetrics.diskFreeGb} GB libres` : '--'}
+          </div>
+          <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
             <div
-              className={`h-full ${
-                (activeMetrics?.diskPercent || 0) > config.alertDiskPct ? 'bg-rose-500' : 'bg-indigo-500'
+              className={`h-full rounded-full ${
+                (activeMetrics?.diskPercent || 0) > config.alertDiskPct ? 'bg-red-500' : 'bg-[#0066FF]'
               }`}
               style={{ width: `${activeMetrics?.diskPercent || 0}%` }}
             />
           </div>
-          <div className="text-xs text-slate-400">
+          <div className="text-xs text-slate-500">
             {activeMetrics
               ? `${activeMetrics.diskUsedGb} / ${activeMetrics.diskTotalGb} GB (${activeMetrics.diskPercent}%)`
               : '--'}
@@ -254,60 +263,63 @@ export const DashboardMonitor: React.FC<Props> = ({
         </div>
 
         {/* CPU y RAM */}
-        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 space-y-2">
-          <div className="flex items-center justify-between text-slate-400 text-xs">
+        <div className="glass-panel rounded-3xl p-5 space-y-2.5">
+          <div className="flex items-center justify-between text-slate-500 text-xs font-semibold">
             <span>CPU y Memoria RAM</span>
-            <Cpu className="w-5 h-5 text-sky-400" />
+            <Cpu className="w-5 h-5 text-slate-700" />
           </div>
-          <div className="text-2xl font-bold text-white">{activeMetrics ? `${activeMetrics.cpuPercent}% CPU` : '--'}</div>
-          <div className="text-xs text-slate-400">
-            RAM: {activeMetrics ? `${activeMetrics.memUsedGb} / ${activeMetrics.memTotalGb} GB (${activeMetrics.memPercent}%)` : '--'}
+          <div className="text-2xl font-bold text-slate-900 tracking-tight">
+            {activeMetrics ? `${activeMetrics.cpuPercent}% CPU` : '--'}
+          </div>
+          <div className="text-xs text-slate-600">
+            RAM:{' '}
+            {activeMetrics
+              ? `${activeMetrics.memUsedGb} / ${activeMetrics.memTotalGb} GB (${activeMetrics.memPercent}%)`
+              : '--'}
           </div>
         </div>
 
         {/* Red en tiempo real */}
-        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 space-y-2">
-          <div className="flex items-center justify-between text-slate-400 text-xs">
+        <div className="glass-panel rounded-3xl p-5 space-y-2.5">
+          <div className="flex items-center justify-between text-slate-500 text-xs font-semibold">
             <span>Tráfico de Red</span>
-            <Network className="w-5 h-5 text-emerald-400" />
+            <Network className="w-5 h-5 text-emerald-600" />
           </div>
-          <div className="text-lg font-bold text-white">
+          <div className="text-xl font-bold text-slate-900 tracking-tight">
             ↑ {activeMetrics ? `${activeMetrics.netUpKbs} KB/s` : '--'}
           </div>
-          <div className="text-xs text-slate-400">
+          <div className="text-xs text-slate-600">
             ↓ {activeMetrics ? `${activeMetrics.netDownKbs} KB/s` : '--'}
           </div>
         </div>
       </div>
 
-      {/* Panel de Unidad de Red Z:\ y Respaldo Híbrido (Modo Cliente) o Enlace (Modo Servidor) */}
+      {/* Panel de Unidad Z:\ (Cliente) o Enlace + Carpetas (Servidor) + Alertas */}
       <div className="grid lg:grid-cols-2 gap-6">
         {config.role === 'client' ? (
-          <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-              <Activity className="w-4 h-4 text-emerald-400" />
+          <div className="glass-panel rounded-3xl p-6 space-y-4">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Activity className="w-4 h-4 text-emerald-600" />
               Unidad de Red ({config.driveLetter}) y Sincronización
             </h3>
 
-            <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5 text-xs">
+            <div className="p-4 rounded-2xl glass-subpanel space-y-1.5 text-xs">
               <div className="flex items-center justify-between">
-                <span className="text-slate-400">Estado de sincronización:</span>
+                <span className="text-slate-500 font-medium">Estado de sincronización:</span>
                 <span
-                  className={`font-semibold ${
-                    sync?.connected ? 'text-emerald-400' : 'text-amber-400'
-                  }`}
+                  className={`font-bold ${sync?.connected ? 'text-emerald-700' : 'text-amber-700'}`}
                 >
                   {sync?.state === 'syncing'
                     ? 'Sincronizando...'
                     : sync?.connected
                     ? 'Conectado en tiempo real'
-                    : 'Modo offline (usando copia local)'}
+                    : 'Modo offline (copia local)'}
                 </span>
               </div>
-              <div className="text-slate-300">{sync?.lastMessage || 'Esperando conexión...'}</div>
+              <div className="text-slate-800 font-medium">{sync?.lastMessage || 'Esperando conexión...'}</div>
               {sync?.lastSyncAt ? (
                 <div className="text-slate-500">
-                  Último respaldo: {new Date(sync.lastSyncAt).toLocaleTimeString()} · Total archivos: {sync.totalFiles}
+                  Último respaldo: {new Date(sync.lastSyncAt).toLocaleTimeString()} · Archivos: {sync.totalFiles}
                 </div>
               ) : null}
             </div>
@@ -316,7 +328,7 @@ export const DashboardMonitor: React.FC<Props> = ({
               <button
                 onClick={() => runAction('/api/drive/mount')}
                 disabled={busy}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full glass-btn-primary text-xs font-semibold"
               >
                 <HardDrive className="w-3.5 h-3.5" />
                 {driveMounted ? `Reconectar ${config.driveLetter}` : `Montar Unidad ${config.driveLetter}`}
@@ -326,7 +338,7 @@ export const DashboardMonitor: React.FC<Props> = ({
                 <button
                   onClick={() => runAction('/api/drive/unmount')}
                   disabled={busy}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs transition"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full glass-btn-secondary text-xs font-semibold"
                 >
                   <Unplug className="w-3.5 h-3.5" /> Desmontar
                 </button>
@@ -335,30 +347,30 @@ export const DashboardMonitor: React.FC<Props> = ({
               <button
                 onClick={() => runAction('/api/drive/prepare-windows')}
                 disabled={busy}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs transition"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full glass-btn-secondary text-xs font-semibold"
                 title="Configura WebClient en Windows 11 para montar WebDAV HTTP hasta 4 GB"
               >
-                <Wrench className="w-3.5 h-3.5" /> Preparar Windows para WebDAV
+                <Wrench className="w-3.5 h-3.5 text-amber-600" /> Preparar Windows para WebDAV
               </button>
             </div>
           </div>
         ) : (
-          <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-              <Shield className="w-4 h-4 text-indigo-400" />
+          <div className="glass-panel rounded-3xl p-6 space-y-4">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Shield className="w-4 h-4 text-[#0066FF]" />
               Datos de Enlace y Controles del Servidor
             </h3>
 
-            <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2 text-xs">
+            <div className="p-4 rounded-2xl glass-subpanel space-y-2.5 text-xs">
               <div>
-                <span className="text-slate-400">URL para enlazar un Cliente / Celular:</span>
-                <div className="font-mono text-emerald-300 mt-0.5 select-all">
+                <span className="text-slate-500 font-medium">URL para enlazar un Cliente / Celular:</span>
+                <div className="font-mono text-slate-900 font-semibold mt-0.5 select-all">
                   {tailscale?.selfIp ? `http://${tailscale.selfIp}:${config.port}` : `http://127.0.0.1:${config.port}`}
                 </div>
               </div>
               <div>
-                <span className="text-slate-400">Dirección WebDAV (Unidad Z:\):</span>
-                <div className="font-mono text-indigo-300 mt-0.5 select-all">{davAddress}</div>
+                <span className="text-slate-500 font-medium">Dirección WebDAV (Unidad Z:\):</span>
+                <div className="font-mono text-[#0066FF] font-semibold mt-0.5 select-all">{davAddress}</div>
               </div>
             </div>
 
@@ -366,10 +378,10 @@ export const DashboardMonitor: React.FC<Props> = ({
               <button
                 onClick={() => runAction('/api/system/power-hybrid', undefined, 'Modo híbrido de tapa cerrada aplicado')}
                 disabled={busy}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-200 text-xs font-medium"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full glass-btn-primary text-xs font-semibold"
               >
                 <Power className="w-3.5 h-3.5" />
-                {config.hybridPowerSet ? 'Plan Tapa Cerrada: Activo ✓' : 'Activar Plan Tapa Cerrada'}
+                {config.hybridPowerSet ? 'Plan Tapa Cerrada: Activo' : 'Activar Plan Tapa Cerrada'}
               </button>
 
               <button
@@ -381,43 +393,49 @@ export const DashboardMonitor: React.FC<Props> = ({
                   )
                 }
                 disabled={busy}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full glass-btn-secondary text-xs font-semibold"
               >
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                 Auto-arranque: {config.autoStartSet ? 'ON' : 'OFF'}
               </button>
 
               <button
                 onClick={() => runAction('/api/system/lock', undefined, 'Pantalla bloqueada')}
                 disabled={busy}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full glass-btn-secondary text-xs font-semibold"
               >
                 <Lock className="w-3.5 h-3.5" /> Bloquear
               </button>
 
               <button
-                onClick={() => {
-                  if (window.confirm('¿Suspender este equipo servidor ahora? Perderás acceso remoto hasta que vuelva a encenderse.')) {
-                    runAction('/api/system/suspend')
-                  }
-                }}
+                onClick={() =>
+                  setModal({
+                    mode: 'confirm',
+                    title: 'Suspender Servidor',
+                    description:
+                      '¿Suspender este equipo servidor ahora? Perderás el acceso remoto hasta que vuelva a encenderse.',
+                    confirmLabel: 'Suspender ahora',
+                    danger: true,
+                    onConfirm: () => runAction('/api/system/suspend'),
+                  })
+                }
                 disabled={busy}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full glass-btn-danger text-xs font-semibold"
               >
                 <Moon className="w-3.5 h-3.5" /> Suspender
               </button>
             </div>
 
             {/* Gestión en vivo de carpetas enlazadas */}
-            <div className="pt-2 border-t border-slate-800 space-y-2.5">
+            <div className="pt-3 border-t border-slate-200/80 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-300">
+                <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">
                   Carpetas Enlazadas ({config.sharedFolders?.length || 0})
                 </span>
                 <button
                   onClick={pickAndAddFolder}
                   disabled={busy}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full glass-btn-primary text-xs font-semibold"
                 >
                   <FolderOpen className="w-3.5 h-3.5" /> Agregar carpeta
                 </button>
@@ -426,16 +444,18 @@ export const DashboardMonitor: React.FC<Props> = ({
               {quickFolders.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {quickFolders.map((qf) => {
-                    const added = (config.sharedFolders || []).some((f) => f.path.toLowerCase() === qf.path.toLowerCase())
+                    const added = (config.sharedFolders || []).some(
+                      (f) => f.path.toLowerCase() === qf.path.toLowerCase()
+                    )
                     return (
                       <button
                         key={qf.path}
                         onClick={() => addQuickFolder(qf)}
                         disabled={busy || added}
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] border transition ${
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
                           added
-                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 opacity-70'
-                            : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                            : 'bg-white hover:bg-slate-50 border-slate-300/80 text-slate-700'
                         }`}
                       >
                         <Plus className="w-3 h-3" /> {qf.name}
@@ -445,22 +465,24 @@ export const DashboardMonitor: React.FC<Props> = ({
                 </div>
               )}
 
-              <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
+              <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
                 {(config.sharedFolders || []).map((f) => (
                   <div
                     key={f.path}
-                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 text-xs"
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200/90 text-xs shadow-2xs"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span className="font-semibold text-slate-200 shrink-0">{f.name}</span>
+                      <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <span className="font-semibold text-slate-900 shrink-0">{f.name}</span>
                       <span className="text-slate-500 font-mono truncate">{f.path}</span>
                     </div>
                     {(config.sharedFolders?.length || 0) > 1 && (
                       <button
-                        onClick={() => saveSharedFolders((config.sharedFolders || []).filter((x) => x.path !== f.path))}
+                        onClick={() =>
+                          saveSharedFolders((config.sharedFolders || []).filter((x) => x.path !== f.path))
+                        }
                         disabled={busy}
-                        className="p-1 rounded hover:bg-rose-500/20 text-rose-400 shrink-0"
+                        className="p-1 rounded-full hover:bg-red-50 text-red-600 shrink-0"
                         title="Quitar carpeta"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -474,33 +496,33 @@ export const DashboardMonitor: React.FC<Props> = ({
         )}
 
         {/* Alertas en tiempo real */}
-        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-            <Bell className="w-4 h-4 text-amber-400" />
+        <div className="glass-panel rounded-3xl p-6 space-y-3">
+          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <Bell className="w-4 h-4 text-amber-600" />
             Alertas y Eventos en Tiempo Real
           </h3>
 
           {activeAlerts.length === 0 ? (
-            <div className="text-xs text-slate-500 py-6 text-center">
+            <div className="text-xs text-slate-500 py-8 text-center">
               Todo funciona con normalidad. Aquí aparecerán alertas de batería, cargador o espacio en disco.
             </div>
           ) : (
-            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
               {activeAlerts.map((a) => (
                 <div
                   key={a.id}
-                  className={`p-3 rounded-xl border text-xs flex items-start gap-2.5 ${
+                  className={`p-3.5 rounded-2xl border text-xs flex items-start gap-2.5 ${
                     a.level === 'critical'
-                      ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                      ? 'bg-red-50 border-red-200 text-red-900'
                       : a.level === 'warning'
-                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
-                      : 'bg-slate-950/70 border-slate-800 text-slate-300'
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-white/90 border-slate-200 text-slate-700'
                   }`}
                 >
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold">{a.title}</span>
+                      <span className="font-bold">{a.title}</span>
                       <span className="text-[10px] opacity-70">{new Date(a.timestamp).toLocaleTimeString()}</span>
                     </div>
                     <p className="opacity-85 mt-0.5">{a.message}</p>
@@ -511,6 +533,8 @@ export const DashboardMonitor: React.FC<Props> = ({
           )}
         </div>
       </div>
+
+      <GlassModal modal={modal} onClose={() => setModal(null)} />
     </div>
   )
 }

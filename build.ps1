@@ -13,11 +13,11 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue) -and (Test-Path "C:\Prog
 Write-Host "2) Descargando dependencias Go (go mod tidy)..." -ForegroundColor Cyan
 & $goExe mod tidy
 
-Write-Host "3) Compilando ejecutable único NomadLink.exe (Windows 11, sin consola)..." -ForegroundColor Cyan
+Write-Host "3) Compilando ejecutable único P2P.exe con ícono de escritorio (Windows 11, sin consola)..." -ForegroundColor Cyan
 $env:CGO_ENABLED = "0"
 $env:GOOS = "windows"
 $env:GOARCH = "amd64"
-& $goExe build -ldflags="-H=windowsgui -s -w" -o "$PSScriptRoot\NomadLink.exe" ./cmd/nomadlink
+& $goExe build -ldflags="-H=windowsgui -s -w" -o "$PSScriptRoot\P2P.exe" ./cmd/nomadlink
 
-$sizeMB = [math]::Round((Get-Item "$PSScriptRoot\NomadLink.exe").Length / 1MB, 2)
-Write-Host "LISTO: $PSScriptRoot\NomadLink.exe ($sizeMB MB)" -ForegroundColor Green
+$sizeMB = [math]::Round((Get-Item "$PSScriptRoot\P2P.exe").Length / 1MB, 2)
+Write-Host "LISTO: $PSScriptRoot\P2P.exe ($sizeMB MB)" -ForegroundColor Green
