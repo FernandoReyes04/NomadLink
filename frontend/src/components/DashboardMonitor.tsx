@@ -229,7 +229,12 @@ export const DashboardMonitor: React.FC<Props> = ({
               <Battery className="w-5 h-5 text-amber-600" />
             )}
           </div>
-          {activeMetrics?.battery.hasBattery ? (
+          {!activeMetrics ? (
+            <>
+              <div className="text-2xl font-bold text-slate-900 tracking-tight">--</div>
+              <div className="text-xs text-slate-500">Esperando datos del servidor...</div>
+            </>
+          ) : activeMetrics.battery.hasBattery ? (
             <>
               <div className="text-2xl font-bold text-slate-900 tracking-tight">{activeMetrics.battery.percent}%</div>
               <div className="text-xs text-slate-600">

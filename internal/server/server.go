@@ -1024,13 +1024,14 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	s.hub.Add(conn)
 
-	// Enviar snapshot inicial inmediatamente
+	// Enviar snapshot inicial ANTES de registrar en el Hub para evitar escrituras concurrentes en gorilla/websocket
 	m, alerts := s.monitor.Latest()
 	_ = conn.WriteJSON(WSMessage{Type: "metrics", Data: m})
 	_ = conn.WriteJSON(WSMessage{Type: "alerts", Data: alerts})
 	_ = conn.WriteJSON(WSMessage{Type: "sync_status", Data: s.syncEng.GetStatus()})
+
+	s.hub.Add(conn)
 
 	go func() {
 		defer s.hub.Remove(conn)

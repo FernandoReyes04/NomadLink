@@ -73,6 +73,7 @@ func (e *Engine) Start() {
 	go e.watchLoop()
 	go e.towerSyncLoop()
 	go e.towerWSLoop()
+	go e.remoteMetricsLoop()
 }
 
 func (e *Engine) TriggerSyncNow() {
@@ -243,17 +244,10 @@ func (e *Engine) towerWSLoop() {
 			headers.Set("Authorization", req.Header.Get("Authorization"))
 		}
 
-		dialer := websocket.Dialer{HandshakeTimeout: 6 * time.Second}
+		dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 		conn, _, err := dialer.Dial(wsURL, headers)
 		if err != nil {
-			e.updateStatus(func(s *Status) {
-				s.Role = "client"
-				s.Enabled = cfg.SyncEnabled
-				s.Connected = false
-				s.State = "offline"
-				s.RemoteURL = cfg.RemoteURL
-				s.LastMessage = "Servidor sin conexión o suspendido. Reintentando..."
-			})
+			// No sobrescribir s.Connected aquí: remoteMetricsLoop y runHybridSync gobiernan el estado real por HTTP.
 			time.Sleep(4 * time.Second)
 			continue
 		}
@@ -262,9 +256,13 @@ func (e *Engine) towerWSLoop() {
 			s.Role = "client"
 			s.Enabled = cfg.SyncEnabled
 			s.Connected = true
-			s.State = "idle"
+			if s.State == "offline" {
+				s.State = "idle"
+			}
 			s.RemoteURL = cfg.RemoteURL
-			s.LastMessage = "Conectado en tiempo real con el servidor"
+			if s.LastMessage == "" || strings.Contains(s.LastMessage, "sin conexión") {
+				s.LastMessage = "Conectado en tiempo real con el servidor"
+			}
 		})
 		e.TriggerSyncNow()
 
@@ -314,6 +312,69 @@ func (e *Engine) towerWSLoop() {
 			}
 		}
 		time.Sleep(2 * time.Second)
+	}
+}
+
+// remoteMetricsLoop consulta /api/metrics del Servidor cada 3 segundos por HTTP para garantizar
+// telemetría y estado de conexión siempre actualizados aunque el WebSocket se reconecte.
+func (e *Engine) remoteMetricsLoop() {
+	client := &http.Client{Timeout: 5 * time.Second}
+	for {
+		cfg := e.cfgMgr.Get()
+		if !cfg.Configured || cfg.Role != "client" || cfg.RemoteURL == "" {
+			time.Sleep(2 * time.Second)
+			continue
+		}
+
+		baseURL := strings.TrimSuffix(cfg.RemoteURL, "/")
+		req, err := http.NewRequest("GET", baseURL+"/api/metrics", nil)
+		if err == nil {
+			req.SetBasicAuth(cfg.RemoteUser, cfg.RemotePassword)
+			resp, err := client.Do(req)
+			if err != nil {
+				e.updateStatus(func(s *Status) {
+					s.Role = "client"
+					s.Enabled = cfg.SyncEnabled
+					s.Connected = false
+					s.State = "offline"
+					s.RemoteURL = cfg.RemoteURL
+					s.LastMessage = "Servidor sin conexión o suspendido. Reintentando..."
+				})
+			} else {
+				if resp.StatusCode == http.StatusOK {
+					var payload struct {
+						Metrics sysmon.Metrics `json:"metrics"`
+						Alerts  []sysmon.Alert `json:"alerts"`
+					}
+					if json.NewDecoder(resp.Body).Decode(&payload) == nil {
+						m := payload.Metrics
+						e.updateStatus(func(s *Status) {
+							s.Role = "client"
+							s.Enabled = cfg.SyncEnabled
+							s.Connected = true
+							if s.State == "offline" {
+								s.State = "idle"
+							}
+							s.RemoteURL = cfg.RemoteURL
+							s.RemoteMetrics = &m
+							s.RemoteAlerts = payload.Alerts
+							if s.LastMessage == "" || strings.Contains(s.LastMessage, "sin conexión") {
+								s.LastMessage = "Conectado en tiempo real con el servidor"
+							}
+						})
+					}
+				} else if resp.StatusCode == http.StatusUnauthorized {
+					e.updateStatus(func(s *Status) {
+						s.Role = "client"
+						s.Connected = false
+						s.State = "error"
+						s.LastMessage = "Usuario o contraseña del servidor incorrectos"
+					})
+				}
+				_ = resp.Body.Close()
+			}
+		}
+		time.Sleep(3 * time.Second)
 	}
 }
 
