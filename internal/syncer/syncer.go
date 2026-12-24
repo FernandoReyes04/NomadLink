@@ -10,8 +10,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -35,26 +37,30 @@ type Status struct {
 	RemoteAlerts  []sysmon.Alert  `json:"remoteAlerts,omitempty"`
 }
 
+type SyncSnapshot map[string]files.ManifestItem
+
 type Engine struct {
 	cfgMgr        *config.Manager
 	onFileChanged func(path string)
 	onStatus      func(Status)
 
-	mu        sync.RWMutex
-	status    Status
-	triggerCh chan struct{}
-	stopCh    chan struct{}
-	watchDir  string
-	watcher   *fsnotify.Watcher
+	mu            sync.RWMutex
+	status        Status
+	triggerCh     chan struct{}
+	watchDir      string
+	watcher       *fsnotify.Watcher
+	applyingLocal atomic.Bool
+	statePath     string
 }
 
 func NewEngine(cfgMgr *config.Manager, onFileChanged func(string), onStatus func(Status)) *Engine {
+	stateFile := filepath.Join(filepath.Dir(config.DefaultPath()), "sync-state.json")
 	return &Engine{
 		cfgMgr:        cfgMgr,
 		onFileChanged: onFileChanged,
 		onStatus:      onStatus,
-		triggerCh:     make(chan struct{}, 1),
-		stopCh:        make(chan struct{}),
+		triggerCh:     make(chan struct{}, 2),
+		statePath:     stateFile,
 		status: Status{
 			State:       "idle",
 			LastMessage: "Esperando configuración",
@@ -96,15 +102,32 @@ func (e *Engine) updateStatus(fn func(*Status)) {
 	}
 }
 
-// watchLoop vigila la carpeta compartida en la laptop (y en la torre) para detectar cambios en tiempo real.
+func (e *Engine) loadSnapshot() SyncSnapshot {
+	snap := make(SyncSnapshot)
+	data, err := os.ReadFile(e.statePath)
+	if err == nil {
+		_ = json.Unmarshal(data, &snap)
+	}
+	return snap
+}
+
+func (e *Engine) saveSnapshot(snap SyncSnapshot) {
+	_ = os.MkdirAll(filepath.Dir(e.statePath), 0755)
+	if data, err := json.Marshal(snap); err == nil {
+		_ = os.WriteFile(e.statePath, data, 0600)
+	}
+}
+
+// watchLoop vigila la carpeta compartida en la laptop y en la torre para detectar cambios al instante.
 func (e *Engine) watchLoop() {
 	var debounceTimer *time.Timer
 	var lastChanged string
+	var timerMu sync.Mutex
 
 	for {
 		cfg := e.cfgMgr.Get()
 		if !cfg.Configured || cfg.SharedDir == "" {
-			time.Sleep(2 * time.Second)
+			time.Sleep(1 * time.Second)
 			continue
 		}
 
@@ -115,7 +138,7 @@ func (e *Engine) watchLoop() {
 			_ = os.MkdirAll(cfg.SharedDir, 0755)
 			w, err := fsnotify.NewWatcher()
 			if err != nil {
-				time.Sleep(3 * time.Second)
+				time.Sleep(2 * time.Second)
 				continue
 			}
 			e.watcher = w
@@ -129,12 +152,16 @@ func (e *Engine) watchLoop() {
 				e.watcher = nil
 				continue
 			}
+			// Ignorar eventos generados mientras el propio syncer aplica descargas/borrados locales
+			if e.applyingLocal.Load() {
+				continue
+			}
 			rel, err := filepath.Rel(e.watchDir, ev.Name)
 			if err != nil {
 				continue
 			}
 			relSlash := filepath.ToSlash(rel)
-			if files.IsInternalPath(relSlash) || strings.HasSuffix(relSlash, ".nomadtmp") {
+			if files.IsInternalPath(relSlash) {
 				continue
 			}
 			if ev.Has(fsnotify.Create) {
@@ -142,11 +169,13 @@ func (e *Engine) watchLoop() {
 					_ = addRecursiveWatches(e.watcher, ev.Name)
 				}
 			}
+
+			timerMu.Lock()
 			lastChanged = relSlash
 			if debounceTimer != nil {
 				debounceTimer.Stop()
 			}
-			debounceTimer = time.AfterFunc(600*time.Millisecond, func() {
+			debounceTimer = time.AfterFunc(250*time.Millisecond, func() {
 				if e.onFileChanged != nil {
 					e.onFileChanged(lastChanged)
 				}
@@ -154,8 +183,9 @@ func (e *Engine) watchLoop() {
 					e.TriggerSyncNow()
 				}
 			})
-		case <-time.After(5 * time.Second):
-			// Revisar si cambió la carpeta configurada
+			timerMu.Unlock()
+		case <-time.After(3 * time.Second):
+			// Verificar si cambió SharedDir
 		}
 	}
 }
@@ -179,7 +209,7 @@ func (e *Engine) towerWSLoop() {
 	for {
 		cfg := e.cfgMgr.Get()
 		if !cfg.Configured || cfg.Role != "tower" || cfg.RemoteURL == "" {
-			time.Sleep(3 * time.Second)
+			time.Sleep(2 * time.Second)
 			continue
 		}
 
@@ -204,7 +234,7 @@ func (e *Engine) towerWSLoop() {
 				s.RemoteURL = cfg.RemoteURL
 				s.LastMessage = "Laptop sin conexión o suspendida. Reintentando..."
 			})
-			time.Sleep(5 * time.Second)
+			time.Sleep(4 * time.Second)
 			continue
 		}
 
@@ -263,7 +293,7 @@ func (e *Engine) towerWSLoop() {
 				}
 			}
 		}
-		time.Sleep(3 * time.Second)
+		time.Sleep(2 * time.Second)
 	}
 }
 
@@ -271,8 +301,8 @@ func (e *Engine) towerSyncLoop() {
 	for {
 		cfg := e.cfgMgr.Get()
 		interval := time.Duration(cfg.SyncIntervalSec) * time.Second
-		if interval < 10*time.Second {
-			interval = 30 * time.Second
+		if interval <= 0 || interval > 10*time.Second {
+			interval = 10 * time.Second
 		}
 
 		select {
@@ -288,6 +318,25 @@ func (e *Engine) towerSyncLoop() {
 	}
 }
 
+func itemChanged(a, b files.ManifestItem) bool {
+	if a.IsDir != b.IsDir {
+		return true
+	}
+	if a.IsDir {
+		return false
+	}
+	if a.Size != b.Size {
+		return true
+	}
+	diff := a.ModTime - b.ModTime
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff > 1000 // > 1 segundo de diferencia
+}
+
+// runHybridSync ejecuta una sincronización bidireccional de 3 vías (prev vs Laptop vs Torre)
+// propagando creaciones, modificaciones y ELIMINACIONES en ambos sentidos de forma inmediata.
 func (e *Engine) runHybridSync(cfg config.Config) {
 	e.updateStatus(func(s *Status) {
 		s.Role = "tower"
@@ -297,7 +346,7 @@ func (e *Engine) runHybridSync(cfg config.Config) {
 		s.LastMessage = "Sincronizando con la laptop..."
 	})
 
-	client := &http.Client{Timeout: 0} // Sin timeout fijo para soportar archivos pesados
+	client := &http.Client{Timeout: 0}
 	manifestClient := &http.Client{Timeout: 15 * time.Second}
 
 	baseURL := strings.TrimSuffix(cfg.RemoteURL, "/")
@@ -335,6 +384,7 @@ func (e *Engine) runHybridSync(cfg config.Config) {
 		return
 	}
 
+	prevMap := e.loadSnapshot()
 	remoteMap := make(map[string]files.ManifestItem, len(remoteItems))
 	for _, it := range remoteItems {
 		remoteMap[it.Path] = it
@@ -344,49 +394,154 @@ func (e *Engine) runHybridSync(cfg config.Config) {
 		localMap[it.Path] = it
 	}
 
-	syncedCount := 0
+	allPathsSet := make(map[string]struct{})
+	for p := range prevMap {
+		allPathsSet[p] = struct{}{}
+	}
+	for p := range remoteMap {
+		allPathsSet[p] = struct{}{}
+	}
+	for p := range localMap {
+		allPathsSet[p] = struct{}{}
+	}
 
-	// 1. Laptop -> Torre (respaldo y actualización de cambios de la laptop)
-	for _, rItem := range remoteItems {
-		if rItem.IsDir {
-			full, _, err := files.ResolveSafe(cfg.SharedDir, rItem.Path)
-			if err == nil {
-				_ = os.MkdirAll(full, 0755)
-			}
-			continue
+	// Separar rutas para procesar primero carpetas/creaciones (más cortas primero) y borrados (más profundas primero)
+	allPaths := make([]string, 0, len(allPathsSet))
+	for p := range allPathsSet {
+		allPaths = append(allPaths, p)
+	}
+	sort.Strings(allPaths)
+
+	var deleteLocal []string
+	var deleteRemote []string
+	syncedCount := 0
+	localTouched := false
+
+	e.applyingLocal.Store(true)
+	defer func() {
+		// Breve pausa para que fsnotify drene eventos propios antes de re-habilitarlo
+		time.Sleep(150 * time.Millisecond)
+		e.applyingLocal.Store(false)
+		if localTouched && e.onFileChanged != nil {
+			e.onFileChanged("*")
 		}
-		lItem, exists := localMap[rItem.Path]
-		// Descargar si no existe en torre, o si la laptop tiene una versión más nueva (>2s) o distinto tamaño con fecha >=
-		if !exists || rItem.ModTime > lItem.ModTime+2 || (rItem.Size != lItem.Size && rItem.ModTime >= lItem.ModTime-2) {
-			if err := downloadFromLaptop(client, baseURL, cfg, rItem); err == nil {
-				syncedCount++
+	}()
+
+	for _, p := range allPaths {
+		prev, hadPrev := prevMap[p]
+		rem, hasRem := remoteMap[p]
+		loc, hasLoc := localMap[p]
+
+		switch {
+		case hasRem && !hasLoc:
+			if hadPrev {
+				// Existía antes, sigue en la Laptop, pero fue BORRADO en la Torre -> borrar en Laptop
+				deleteRemote = append(deleteRemote, p)
+			} else {
+				// Nuevo en la Laptop -> crear/descargar en la Torre
+				if rem.IsDir {
+					if full, _, err := files.ResolveSafe(cfg.SharedDir, p); err == nil {
+						if os.MkdirAll(full, 0755) == nil {
+							syncedCount++
+							localTouched = true
+						}
+					}
+				} else {
+					if err := downloadFromLaptop(client, baseURL, cfg, rem); err == nil {
+						syncedCount++
+						localTouched = true
+					}
+				}
+			}
+
+		case !hasRem && hasLoc:
+			if hadPrev {
+				// Existía antes, sigue en la Torre, pero fue BORRADO en la Laptop -> borrar en Torre
+				deleteLocal = append(deleteLocal, p)
+			} else {
+				// Nuevo en la Torre -> crear/subir a la Laptop
+				if loc.IsDir {
+					if err := mkdirOnLaptop(manifestClient, baseURL, cfg, p); err == nil {
+						syncedCount++
+					}
+				} else {
+					if err := uploadToLaptop(client, baseURL, cfg, loc); err == nil {
+						syncedCount++
+					}
+				}
+			}
+
+		case hasRem && hasLoc:
+			if rem.IsDir && loc.IsDir {
+				continue
+			}
+			if !itemChanged(rem, loc) {
+				continue
+			}
+			remChanged := !hadPrev || itemChanged(rem, prev)
+			locChanged := !hadPrev || itemChanged(loc, prev)
+
+			if remChanged && !locChanged {
+				if err := downloadFromLaptop(client, baseURL, cfg, rem); err == nil {
+					syncedCount++
+					localTouched = true
+				}
+			} else if locChanged && !remChanged {
+				if err := uploadToLaptop(client, baseURL, cfg, loc); err == nil {
+					syncedCount++
+				}
+			} else {
+				// Ambos cambiaron o es primer sync: gana el más reciente
+				if rem.ModTime >= loc.ModTime {
+					if err := downloadFromLaptop(client, baseURL, cfg, rem); err == nil {
+						syncedCount++
+						localTouched = true
+					}
+				} else {
+					if err := uploadToLaptop(client, baseURL, cfg, loc); err == nil {
+						syncedCount++
+					}
+				}
 			}
 		}
 	}
 
-	// 2. Torre -> Laptop (modo híbrido: si se creó o editó un archivo en la torre más recientemente que en la laptop)
-	for _, lItem := range localItems {
-		if lItem.IsDir {
-			continue
+	// Aplicar borrados de lo más profundo a lo más superficial para borrar archivos antes que carpetas padres
+	sort.Slice(deleteLocal, func(i, j int) bool { return len(deleteLocal[i]) > len(deleteLocal[j]) })
+	for _, p := range deleteLocal {
+		if err := files.MoveToTrash(cfg.SharedDir, p); err == nil {
+			syncedCount++
+			localTouched = true
 		}
-		rItem, exists := remoteMap[lItem.Path]
-		if !exists || lItem.ModTime > rItem.ModTime+2 {
-			if err := uploadToLaptop(client, baseURL, cfg, lItem); err == nil {
-				syncedCount++
-			}
+	}
+
+	sort.Slice(deleteRemote, func(i, j int) bool { return len(deleteRemote[i]) > len(deleteRemote[j]) })
+	for _, p := range deleteRemote {
+		if err := deleteOnLaptop(manifestClient, baseURL, cfg, p); err == nil {
+			syncedCount++
 		}
+	}
+
+	// Guardar nuevo snapshot tras reconciliar
+	updatedLocal, err := files.BuildManifest(cfg.SharedDir)
+	if err == nil {
+		newSnap := make(SyncSnapshot, len(updatedLocal))
+		for _, it := range updatedLocal {
+			newSnap[it.Path] = it
+		}
+		e.saveSnapshot(newSnap)
 	}
 
 	msg := "Todo al día"
 	if syncedCount > 0 {
-		msg = fmt.Sprintf("Sincronizados %d archivo(s) correctamente", syncedCount)
+		msg = fmt.Sprintf("Sincronizados %d cambio(s) al instante", syncedCount)
 	}
 	e.updateStatus(func(s *Status) {
 		s.Connected = true
 		s.State = "idle"
 		s.LastSyncAt = time.Now().UnixMilli()
 		s.FilesSynced = syncedCount
-		s.TotalFiles = len(remoteItems)
+		s.TotalFiles = len(updatedLocal)
 		s.LastMessage = msg
 	})
 }
@@ -418,15 +573,8 @@ func downloadFromLaptop(client *http.Client, baseURL string, cfg config.Config, 
 	if relDir == "." {
 		relDir = ""
 	}
-	_, _, err = files.SaveStream(cfg.SharedDir, relDir, filepath.Base(item.Path), resp.Body)
-	if err != nil {
-		return err
-	}
-	if full, _, err := files.ResolveSafe(cfg.SharedDir, item.Path); err == nil {
-		t := time.Unix(item.ModTime, 0)
-		_ = os.Chtimes(full, t, t)
-	}
-	return nil
+	_, _, err = files.SaveStream(cfg.SharedDir, relDir, filepath.Base(item.Path), resp.Body, item.ModTime)
+	return err
 }
 
 func uploadToLaptop(client *http.Client, baseURL string, cfg config.Config, item files.ManifestItem) error {
@@ -460,7 +608,7 @@ func uploadToLaptop(client *http.Client, baseURL string, cfg config.Config, item
 	if relDir == "." {
 		relDir = ""
 	}
-	upURL := fmt.Sprintf("%s/api/files/upload?dir=%s", baseURL, url.QueryEscape(relDir))
+	upURL := fmt.Sprintf("%s/api/files/upload?dir=%s&mtime=%d", baseURL, url.QueryEscape(relDir), item.ModTime)
 	req, err := http.NewRequest("POST", upURL, pr)
 	if err != nil {
 		return err
@@ -476,6 +624,44 @@ func uploadToLaptop(client *http.Client, baseURL string, cfg config.Config, item
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("upload status %d: %s", resp.StatusCode, string(bytes.TrimSpace(b)))
+	}
+	return nil
+}
+
+func deleteOnLaptop(client *http.Client, baseURL string, cfg config.Config, relPath string) error {
+	body, _ := json.Marshal(map[string]string{"path": relPath})
+	req, err := http.NewRequest("POST", baseURL+"/api/files/delete", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth(cfg.RemoteUser, cfg.RemotePassword)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusBadRequest {
+		return fmt.Errorf("delete status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func mkdirOnLaptop(client *http.Client, baseURL string, cfg config.Config, relPath string) error {
+	body, _ := json.Marshal(map[string]string{"path": relPath})
+	req, err := http.NewRequest("POST", baseURL+"/api/files/mkdir", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth(cfg.RemoteUser, cfg.RemotePassword)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("mkdir status %d", resp.StatusCode)
 	}
 	return nil
 }

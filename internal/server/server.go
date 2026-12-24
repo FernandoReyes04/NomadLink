@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -144,13 +145,20 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func (s *Server) notifyLocalChange(path, action string) {
+	s.hub.Broadcast(WSMessage{
+		Type: "file_changed",
+		Data: map[string]any{"path": path, "action": action, "timestamp": time.Now().UnixMilli()},
+	})
+	if s.cfgMgr.Get().Role == "tower" {
+		s.syncEng.TriggerSyncNow()
+	}
+}
+
 func (s *Server) routes() {
 	// WebDAV integrado
 	s.mux.Handle("/dav/", dav.NewHandler(s.cfgMgr, func(p string) {
-		s.hub.Broadcast(WSMessage{
-			Type: "file_changed",
-			Data: map[string]any{"path": p, "source": "webdav", "timestamp": time.Now().UnixMilli()},
-		})
+		s.notifyLocalChange(p, "webdav")
 	}))
 	s.mux.Handle("/dav", dav.NewHandler(s.cfgMgr, nil))
 
@@ -675,6 +683,10 @@ func (s *Server) handleFilesUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir := r.URL.Query().Get("dir")
+	var mtimeMs int64
+	if rawMt := r.URL.Query().Get("mtime"); rawMt != "" {
+		mtimeMs, _ = strconv.ParseInt(rawMt, 10, 64)
+	}
 	mr, err := r.MultipartReader()
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Formato multipart inválido: " + err.Error()})
@@ -698,17 +710,14 @@ func (s *Server) handleFilesUpload(w http.ResponseWriter, r *http.Request) {
 			_ = part.Close()
 			continue
 		}
-		savedRel, size, err := files.SaveStream(root, dir, filename, part)
+		savedRel, size, err := files.SaveStream(root, dir, filename, part, mtimeMs)
 		_ = part.Close()
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
 		uploaded = append(uploaded, map[string]any{"path": savedRel, "size": size})
-		s.hub.Broadcast(WSMessage{
-			Type: "file_changed",
-			Data: map[string]any{"path": savedRel, "action": "upload", "timestamp": time.Now().UnixMilli()},
-		})
+		s.notifyLocalChange(savedRel, "upload")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uploaded": uploaded})
 }
@@ -756,10 +765,7 @@ func (s *Server) handleFilesText(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		s.hub.Broadcast(WSMessage{
-			Type: "file_changed",
-			Data: map[string]any{"path": req.Path, "action": "edit", "timestamp": time.Now().UnixMilli()},
-		})
+		s.notifyLocalChange(req.Path, "edit")
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
@@ -783,10 +789,7 @@ func (s *Server) handleFilesMkdir(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.hub.Broadcast(WSMessage{
-		Type: "file_changed",
-		Data: map[string]any{"path": cleanRel, "action": "mkdir", "timestamp": time.Now().UnixMilli()},
-	})
+	s.notifyLocalChange(cleanRel, "mkdir")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": cleanRel})
 }
 
@@ -804,10 +807,7 @@ func (s *Server) handleFilesRename(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.hub.Broadcast(WSMessage{
-		Type: "file_changed",
-		Data: map[string]any{"path": newRel, "action": "rename", "timestamp": time.Now().UnixMilli()},
-	})
+	s.notifyLocalChange(newRel, "rename")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": newRel})
 }
 
@@ -823,10 +823,7 @@ func (s *Server) handleFilesDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.hub.Broadcast(WSMessage{
-		Type: "file_changed",
-		Data: map[string]any{"path": req.Path, "action": "delete", "timestamp": time.Now().UnixMilli()},
-	})
+	s.notifyLocalChange(req.Path, "delete")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

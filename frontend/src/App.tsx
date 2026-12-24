@@ -74,7 +74,10 @@ export default function App() {
           if (msg.type === 'metrics') setMetrics(msg.data)
           if (msg.type === 'alerts') setAlerts(msg.data || [])
           if (msg.type === 'alert') setAlerts((prev) => [msg.data, ...prev].slice(0, 50))
-          if (msg.type === 'sync_status') setSync(msg.data)
+          if (msg.type === 'sync_status') {
+            setSync(msg.data)
+            if (msg.data?.filesSynced > 0) setLastFileEvent(Date.now())
+          }
           if (msg.type === 'file_changed') setLastFileEvent(Date.now())
         } catch {
           // ignorar

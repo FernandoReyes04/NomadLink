@@ -104,6 +104,9 @@ func ListDir(rootDir, relPath string) ([]Entry, error) {
 		if cleanRel == "" && (name == TrashFolder || name == HistoryFolder) {
 			continue
 		}
+		if IsInternalPath(name) {
+			continue
+		}
 		info, err := it.Info()
 		if err != nil {
 			continue
@@ -182,7 +185,8 @@ func Search(rootDir, query string) ([]Entry, error) {
 }
 
 // SaveStream escribe un archivo grande por streaming directo a disco (sin cargarlo en RAM).
-func SaveStream(rootDir, relDir, filename string, r io.Reader) (string, int64, error) {
+// Si modTimeMs > 0, preserva la fecha exacta de modificación (útil para sincronización bidireccional).
+func SaveStream(rootDir, relDir, filename string, r io.Reader, modTimeMs int64) (string, int64, error) {
 	safeName := filepath.Base(strings.ReplaceAll(filename, "\\", "/"))
 	if safeName == "" || safeName == "." || safeName == ".." {
 		return "", 0, errors.New("nombre de archivo inválido")
@@ -222,6 +226,10 @@ func SaveStream(rootDir, relDir, filename string, r io.Reader) (string, int64, e
 	if err := os.Rename(tmpPath, full); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", 0, err
+	}
+	if modTimeMs > 0 {
+		t := time.UnixMilli(modTimeMs)
+		_ = os.Chtimes(full, t, t)
 	}
 	return cleanRel, n, nil
 }
@@ -363,7 +371,7 @@ func BuildManifest(rootDir string) ([]ManifestItem, error) {
 			Path:    relSlash,
 			IsDir:   d.IsDir(),
 			Size:    info.Size(),
-			ModTime: info.ModTime().Unix(),
+			ModTime: info.ModTime().UnixMilli(),
 		})
 		return nil
 	})
