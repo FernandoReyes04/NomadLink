@@ -632,7 +632,7 @@ func (s *Server) handleMountDrive(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Configura primero la dirección del servidor"})
 		return
 	}
-	msg, err := dav.MountDrive(cfg.DriveLetter, cfg.RemoteURL, cfg.RemoteUser, cfg.RemotePassword)
+	msg, err := dav.MountDrive(cfg.DriveLetter, cfg.RemoteURL, cfg.RemoteUser, cfg.RemotePassword, cfg.SharedDir)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

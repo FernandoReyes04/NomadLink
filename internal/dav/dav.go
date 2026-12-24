@@ -3,8 +3,10 @@ package dav
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -47,59 +49,143 @@ func runHiddenOutput(name string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// MountDrive monta el servidor WebDAV de la laptop como unidad de red (ej. Z:) en Windows 11.
-func MountDrive(driveLetter, remoteURL, user, password string) (string, error) {
-	drive := strings.TrimSpace(driveLetter)
+func normalizeDrive(driveLetter string) string {
+	drive := strings.ToUpper(strings.TrimSpace(driveLetter))
+	drive = strings.TrimSuffix(drive, `\`)
 	if !strings.HasSuffix(drive, ":") {
 		drive += ":"
 	}
-	davURL := strings.TrimSuffix(remoteURL, "/") + "/dav"
+	return drive
+}
 
-	// Asegurar que el servicio WebClient esté iniciado si es posible
-	_, _ = runHiddenOutput("sc", "start", "WebClient")
-	// Desmontar si ya existía
+// buildWebDAVUNC convierte http://100.x.y.z:8443 en \\100.x.y.z@8443\DavWWWRoot\dav
+// que es el formato más compatible con el servicio WebClient de Windows 11.
+func buildWebDAVUNC(remoteURL string) string {
+	u, err := url.Parse(strings.TrimSpace(remoteURL))
+	if err != nil || u.Hostname() == "" {
+		return strings.TrimSuffix(remoteURL, "/") + "/dav"
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	if u.Scheme == "https" {
+		return fmt.Sprintf(`\\%s@SSL@%s\DavWWWRoot\dav`, host, port)
+	}
+	return fmt.Sprintf(`\\%s@%s\DavWWWRoot\dav`, host, port)
+}
+
+// MountDrive intenta montar la unidad Z: vía WebDAV (UNC y HTTP). Si Windows 11 tiene WebClient bloqueado/detenido,
+// monta automáticamente la unidad Z: en Modo Híbrido Local apuntando a la carpeta sincronizada en tiempo real.
+func MountDrive(driveLetter, remoteURL, user, password, localSyncDir string) (string, error) {
+	drive := normalizeDrive(driveLetter)
+
+	// Limpiar montajes previos (tanto subst como net use)
+	_, _ = runHiddenOutput("subst", drive, "/D")
 	_, _ = runHiddenOutput("net", "use", drive, "/delete", "/y")
+	_, _ = runHiddenOutput("sc", "start", "WebClient")
 
-	args := []string{"use", drive, davURL, "/persistent:yes"}
-	if user != "" && password != "" {
-		args = []string{"use", drive, davURL, password, "/user:" + user, "/persistent:yes"}
+	// 1) Intentar formato UNC WebDAV nativo de Windows 11 (\\ip@puerto\DavWWWRoot\dav)
+	targets := []string{
+		buildWebDAVUNC(remoteURL),
+		strings.TrimSuffix(remoteURL, "/") + "/dav",
 	}
-	out, err := runHiddenOutput("net", args...)
-	if err != nil {
-		return out, fmt.Errorf("no se pudo montar %s (%s). Nota: en Windows 11 puede requerir habilitar WebDAV HTTP (botón 'Preparar Windows para WebDAV'): %w", drive, out, err)
+
+	var lastOut string
+	var lastErr error
+	for _, target := range targets {
+		args := []string{"use", drive, target, "/persistent:yes"}
+		if user != "" && password != "" {
+			args = []string{"use", drive, target, password, "/user:" + user, "/persistent:yes"}
+		}
+		out, err := runHiddenOutput("net", args...)
+		if err == nil {
+			return fmt.Sprintf("Unidad %s montada por WebDAV en %s", drive, target), nil
+		}
+		lastOut, lastErr = out, err
 	}
-	return fmt.Sprintf("Unidad %s montada correctamente en %s", drive, davURL), nil
+
+	// 2) Fallback automático en Modo Híbrido Local (subst -> carpeta sincronizada en tiempo real)
+	if localSyncDir != "" {
+		_ = os.MkdirAll(localSyncDir, 0755)
+		if out, err := runHiddenOutput("subst", drive, localSyncDir); err == nil {
+			return fmt.Sprintf("Unidad %s montada en Modo Híbrido (%s) con sincronización instantánea al servidor.", drive, localSyncDir), nil
+		} else if lastErr == nil {
+			lastOut, lastErr = out, err
+		}
+	}
+
+	return lastOut, fmt.Errorf("no se pudo montar %s (%s): %w", drive, lastOut, lastErr)
 }
 
 func UnmountDrive(driveLetter string) (string, error) {
-	drive := strings.TrimSpace(driveLetter)
-	if !strings.HasSuffix(drive, ":") {
-		drive += ":"
+	drive := normalizeDrive(driveLetter)
+	_, errSubst := runHiddenOutput("subst", drive, "/D")
+	outNet, errNet := runHiddenOutput("net", "use", drive, "/delete", "/y")
+	if errSubst != nil && errNet != nil {
+		return outNet, errNet
 	}
-	out, err := runHiddenOutput("net", "use", drive, "/delete", "/y")
-	if err != nil {
-		return out, err
-	}
-	return fmt.Sprintf("Unidad %s desmontada", drive), nil
+	return fmt.Sprintf("Unidad %s desmontada correctamente", drive), nil
 }
 
 func IsDriveMounted(driveLetter string) bool {
-	drive := strings.TrimSpace(driveLetter)
-	if !strings.HasSuffix(drive, ":") {
-		drive += ":"
-	}
+	drive := normalizeDrive(driveLetter)
 	_, err := os.Stat(drive + `\`)
 	return err == nil
 }
 
-// EnableWindowsWebDAV ejecuta un script elevado (UAC) que habilita WebClient + BasicAuthLevel=2 + límite 4GB en Windows 11.
+// EnableWindowsWebDAV crea un script temporal .ps1 y lo ejecuta con elevación UAC limpia
+// para habilitar WebClient + BasicAuthLevel=2 + límite de 4 GB en Windows 11.
 func EnableWindowsWebDAV() error {
-	ps := `Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters' -Name 'BasicAuthLevel' -Value 2 -Type DWord; ` +
-		`Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters' -Name 'FileSizeLimitInBytes' -Value 4294967295 -Type DWord; ` +
-		`Set-Service -Name WebClient -StartupType Automatic; ` +
-		`Restart-Service -Name WebClient -Force`
-	cmd := exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
-		fmt.Sprintf(`Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile -WindowStyle Hidden -Command "%s"'`, ps))
+	scriptPath := filepath.Join(os.TempDir(), "nomadlink-enable-webdav.ps1")
+	logPath := filepath.Join(os.TempDir(), "nomadlink-enable-webdav.log")
+	_ = os.Remove(logPath)
+
+	scriptContent := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+try {
+    $regPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters'
+    if (-not (Test-Path $regPath)) { New-Item -Path $regPath -Force | Out-Null }
+    Set-ItemProperty -Path $regPath -Name 'BasicAuthLevel' -Value 2 -Type DWord
+    Set-ItemProperty -Path $regPath -Name 'FileSizeLimitInBytes' -Value 4294967295 -Type DWord
+    sc.exe config WebClient start= auto | Out-Null
+    $svc = Get-Service -Name WebClient -ErrorAction Stop
+    if ($svc.Status -eq 'Running') {
+        Restart-Service -Name WebClient -Force
+    } else {
+        Start-Service -Name WebClient
+    }
+    Set-Content -Path '%s' -Value 'OK'
+} catch {
+    Set-Content -Path '%s' -Value ("ERROR: " + $_.Exception.Message)
+    exit 1
+}
+`, logPath, logPath)
+
+	if err := os.WriteFile(scriptPath, []byte(scriptContent), 0600); err != nil {
+		return err
+	}
+	defer os.Remove(scriptPath)
+
+	psLaunch := fmt.Sprintf(
+		`$p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File','%s'; exit $p.ExitCode`,
+		scriptPath,
+	)
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", psLaunch)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	return cmd.Run()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if logBytes, rErr := os.ReadFile(logPath); rErr == nil && len(logBytes) > 0 {
+			return fmt.Errorf("%s", strings.TrimSpace(string(logBytes)))
+		}
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("permiso UAC cancelado o error al configurar WebClient: %s", msg)
+	}
+	return nil
 }
